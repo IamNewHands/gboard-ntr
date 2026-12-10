@@ -176,7 +176,11 @@ class DiagSwitchTest(unittest.TestCase):
         切了几页」全挤掉了。上限取消，刷屏的那两行改成内容变化才落盘。
         """
         self.assertNotIn("GXK_DIAG_RING", self.diag)
-        self.assertNotIn("removeObjectAtIndex:0", self.diag)
+        # 行数不设上限，但必须有字符预算兜底：键盘扩展被 Jetsam 杀掉就抓不到任何东西。
+        self.assertIn("GXK_DIAG_BUDGET_CHARS", self.diag)
+        log_fn = function_body(self.diag, "static void GXKPunctDiagLog(NSString *fmt, ...) {")
+        self.assertIn("gDiagChars > GXK_DIAG_BUDGET_CHARS", log_fn)
+        self.assertIn("removeObjectsInRange", log_fn)
 
         flush = function_body(self.diag, "static void GXKPunctDiagFlushFind(")
         # 内容没变时先累加计数、不拼串；跨过 100 次才补一行心跳。

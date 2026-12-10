@@ -1,7 +1,8 @@
 // [DIAG-punct] 一次性诊断包：定位「，。？」键长按无反应 + 成对补全不稳定。
 //
 // 交付形态：常驻 HUD（左上角小胶囊，点一下展开看日志，长按复制全文到剪贴板）
-//          + 不限行数的环形缓冲（原来 300 行，真机上只够 1.5 秒，已取消上限）。之所以不用 Console.app：agent.md 红线⑥，
+//          + 不限行数的缓冲（原来 300 行，真机上只够 1.5 秒，已取消行数上限；
+//            只留 2M 字符的保险丝，见下面 GXK_DIAG_BUDGET_CHARS）。之所以不用 Console.app：agent.md 红线⑥，
 //          用户只走「复制 → 粘贴回聊天」这一条验收通道。
 //
 // 为什么默认收起：展开的 HUD 会盖住候选行，成对补全的复现需要正常打字；
@@ -21,6 +22,10 @@
 
 // 不再限制行数：300 行在真机上只够 1.5 秒，把「点了几次、切了几页」全截掉了。
 // 撑爆缓冲的是每帧两行的 find 刷屏，那个已在 GXKPunctDiagFlushFind 里改成变化才记。
+//
+// 行数不设上限，但留一个字符预算当保险：键盘扩展被 Jetsam 杀掉就什么都抓不到了。
+// 2M 字符约一万多行，正常打字十几分钟也到不了；真到了就丢掉最老的一半并留一行说明。
+#define GXK_DIAG_BUDGET_CHARS (2 * 1024 * 1024)
 #define GXK_DIAG_HUD_LINES  7
 #define GXK_DIAG_HUD_ROW_H  9.5
 
@@ -33,6 +38,7 @@ static NSTimeInterval gDiagFreezeUntil;
 static BOOL gDiagExpanded;
 static NSUInteger gDiagAttach, gDiagDetach, gDiagFast, gDiagFindHit, gDiagFindMiss;
 static NSUInteger gDiagFire, gDiagPairOk, gDiagPairTimeout, gDiagPairOffPage, gDiagPairGiveUp;
+static NSUInteger gDiagChars;
 
 static NSString *GXKPunctDiagReport(void);
 
@@ -64,7 +70,21 @@ static void GXKPunctDiagLog(NSString *fmt, ...) {
         gDiagT0 = CACurrentMediaTime();
     }
     NSTimeInterval ms = (CACurrentMediaTime() - gDiagT0) * 1000.0;
-    [gDiagRing addObject:[NSString stringWithFormat:@"%7.0f %@", ms, body]];
+    NSString *entry = [NSString stringWithFormat:@"%7.0f %@", ms, body];
+    [gDiagRing addObject:entry];
+    gDiagChars += entry.length;
+    if (gDiagChars > GXK_DIAG_BUDGET_CHARS) {
+        // 保险丝：只丢最老的一半，剩下的继续留着，并明确写一行「丢了多少」。
+        NSUInteger drop = gDiagRing.count / 2;
+        if (drop) {
+            for (NSUInteger i = 0; i < drop; i++) gDiagChars -= gDiagRing[i].length;
+            [gDiagRing removeObjectsInRange:NSMakeRange(0, drop)];
+            NSString *note = [NSString stringWithFormat:@"%7.0f --- 超过 %lu 字符预算，丢掉最老 %lu 行 ---",
+                              ms, (unsigned long)GXK_DIAG_BUDGET_CHARS, (unsigned long)drop];
+            [gDiagRing insertObject:note atIndex:0];
+            gDiagChars += note.length;
+        }
+    }
 }
 
 // ---- [DIAG-punct] find 去重 ----
