@@ -161,7 +161,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # 同时发布整包与单独的 dylib：装过补丁的人只换 Frameworks/libgkx.dylib 即可，
+          # 不必重下 34 MB。资产名固定，下载地址因此固定。
           python3 tools/publish_release.py \
             --asset dist/gboard-ntr-1.0-unsigned.ipa \
+            --asset new/libgkx.dylib \
             --repo "${GITHUB_REPOSITORY}" \
             --refresh-sha

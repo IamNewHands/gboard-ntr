@@ -62,9 +62,41 @@ class PublishContracts(unittest.TestCase):
                   "- SHA-256：" + "a" * 64 + "\n")
         with mock.patch.object(publish_release, "gh",
                                return_value='{"body": %s}' % json.dumps(sample)):
-            out = publish_release.refresh_body("v1.0", [], "x.ipa", 35980398, "b" * 64)
+            out = publish_release.refresh_body("v1.0", [], [("x.ipa", 35980398, "b" * 64)])
         self.assertIn("b" * 64, out)
         self.assertNotIn("a" * 64, out)
+
+    def test_refreshes_each_asset_block_independently(self):
+        """IPA 与 dylib 各有自己的 SHA 行，绝不能互相覆盖。"""
+        sample = ("- 文件：gboard-ntr-1.0-unsigned.ipa（34.31 MB）\n"
+                  "- SHA-256：" + "a" * 64 + "\n"
+                  "- 文件：libgkx.dylib（0.06 MB）\n"
+                  "- SHA-256：" + "c" * 64 + "\n")
+        with mock.patch.object(publish_release, "gh",
+                               return_value='{"body": %s}' % json.dumps(sample)):
+            out = publish_release.refresh_body(
+                "v1.0", [],
+                [("gboard-ntr-1.0-unsigned.ipa", 35980398, "b" * 64),
+                 ("libgkx.dylib", 61440, "d" * 64)])
+        self.assertIn("b" * 64, out)
+        self.assertIn("d" * 64, out)
+        self.assertNotIn("a" * 64, out)
+        self.assertNotIn("c" * 64, out)
+        # 小文件走 KB，免得 dylib 显示成 0.06 MB。
+        self.assertIn("（34.31 MB）", out)
+        self.assertIn("（60.00 KB）", out)
+
+    def test_asset_without_a_body_block_is_left_alone(self):
+        """正文没写 dylib 那一块时不许凭空插入，也不许把它的哈希写进 IPA 那一块。"""
+        sample = ("- 文件：x.ipa（34.31 MB）\n"
+                  "- SHA-256：" + "a" * 64 + "\n")
+        with mock.patch.object(publish_release, "gh",
+                               return_value='{"body": %s}' % json.dumps(sample)):
+            out = publish_release.refresh_body(
+                "v1.0", [], [("x.ipa", 100, "b" * 64), ("libgkx.dylib", 61440, "d" * 64)])
+        self.assertIn("b" * 64, out)
+        self.assertNotIn("d" * 64, out)
+        self.assertNotIn("libgkx.dylib", out)
 
     def test_upload_is_retried(self):
         # --clobber 先删后传，网络抖一下会留下空资产列表。
@@ -105,6 +137,15 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("tools/swap_dylib.py", publish)
         self.assertIn("tools/publish_release.py", publish)
         self.assertIn("--refresh-sha", publish)
+
+    def test_publish_job_ships_the_standalone_dylib_too(self):
+        """装过补丁的人只换 dylib，不该被迫重下 34 MB 整包。"""
+        publish = self.text.split("publish:", 1)[1]
+        self.assertIn("--asset dist/gboard-ntr-1.0-unsigned.ipa", publish)
+        self.assertIn("--asset new/libgkx.dylib", publish)
+        # dylib 必须先由 build job 上传成 artifact 才拿得到。
+        self.assertIn("name: libgkx", self.text)
+        self.assertIn("path: new", publish)
 
     def test_publish_job_swaps_nine_key_left_column_before_dylib(self):
         # 左列换序改的是 nib 字节，CI 不在原始包上重跑 inject，只能在成品包上补这一步；
