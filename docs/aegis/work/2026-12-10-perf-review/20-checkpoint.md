@@ -380,14 +380,45 @@ beat 独占 1262×2.13 ≈ 2687ms 中的绝大部分（68.7%），但内部五�
 
 ### 结果
 
-全套 243 个 Python 测试通过（1.6 的 239 + 新增 4）：
+全套 244 个 Python 测试通过（1.6 的 239 + 新增 5）：
 `test_beat_is_split_into_named_sub_buckets`、`test_obstacle_scan_prefilters_on_cheap_geometry`、
-`test_action_and_toolbar_title_sizes_are_cached`、`test_reconcile_skips_writes_when_the_key_already_matches`。
+`test_action_and_toolbar_title_sizes_are_cached`、`test_reconcile_skips_writes_when_the_key_already_matches`、
+`test_perf_bucket_enums_stay_in_sync`。
 `RELEASE_VERSION` 1.6→1.7、`BASE_VERSION` 1.5→1.6，正文模板 `release-body-1.7.md` 就位。
+
+### 第一次 CI 失败：两份桶枚举错位
+
+`1c5bd41` 的 CI run 48572920352 在模拟器编译阶段就红了，五条同源报错：
+
+```
+dylib/gkx.m:1997:31: error: use of undeclared identifier 'GXKPerfBeatAction'
+dylib/gkx.m:2000:32: error: use of undeclared identifier 'GXKPerfBeatLang'
+dylib/gkx.m:2003:30: error: use of undeclared identifier 'GXKPerfBeatToolbar'
+dylib/gkx.m:2008:31: error: use of undeclared identifier 'GXKPerfBeatSymbol'
+dylib/gkx.m:2012:31: error: use of undeclared identifier 'GXKPerfBeatPunct'
+```
+
+原因：桶枚举有两份副本。`punct_diag.h`(:127) 那份是权威定义，但它在 `gkx.m:2207`
+才被 import；`gkx.m:195` 为了给中段代码埋点，自带一份同样的枚举并用
+`GXK_PERF_BUCKETS_DEFINED` 挡住重复定义。1.7 只往 `punct_diag.h` 那份加了五个子桶，
+忘了 `gkx.m` 那份——编译单元里生效的是 `gkx.m` 的旧副本，于是五个新名字全部未声明。
+
+修法：把五个子桶补进 `gkx.m:195` 的枚举副本（`1a22544`），并新增
+`tests/test_diag.py::test_perf_bucket_enums_stay_in_sync` 把两份枚举逐项比对，
+顺带断言 `gPerfNames[]` 覆盖除哨兵外的每一个桶。这类「两份副本必须一致」的契约
+靠人记住是不可靠的，只有断言能挡住下一次。
+
+### 结果（v1.7 已发布）
+
+`1a22544` 的 CI run 48575588717 全绿，`v1.7` 于 2026-12-10T15:13:37Z 发布：
+
+- `gboard-ntr-1.7-unsigned.ipa` 36005701 字节
+  （sha256 `ae5a13a8af748c82665bd7e17cedc5b8d51ece8928f5db0295f49aa4f879d0a8`）
+- `libgkx.dylib` 307008 字节
+  （sha256 `bff05d2e30aaafaa790d61b9c91d692a23144498e5cd81cfbe9d9f0003a721ed`）
 
 ### 还没验证的
 
-- 本机无 clang，代码未经编译。
 - 五处改动都是「减少重复劳动」，没有一处改变判定语义；但早退与前置筛都依赖
   「状态没变就不写」这个假设，需要 1.7 真机日志确认 `beat` 与 `upd` 的均值确实下降、
   且没有出现界面不刷新的回归。
