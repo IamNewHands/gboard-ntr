@@ -84,10 +84,10 @@ python tools/dict_converter.py --dir "%APPDATA%\Rime\dicts" -o "dist/user_dictio
 # 2. Inject and repack (--app-group is optional)
 python tools/inject.py --ipa "../ipa/Gboard_2.3.19.ipa" --dylib "dist/libgkx.dylib" `
   --dict "dist/user_dictionary.db" `
-  --out "dist/gboard-ntr-1.1-unsigned.ipa"
+  --out "dist/gboard-ntr-1.2-unsigned.ipa"
 
 # 3. Publish (--version sets the new tag and asset name; --in-place overwrites an old release)
-python tools/publish_release.py --asset dist/gboard-ntr-1.1-unsigned.ipa --version 1.1 --refresh-sha
+python tools/publish_release.py --asset dist/gboard-ntr-1.2-unsigned.ipa --version 1.2 --refresh-sha
 ```
 
 **The App Group is resolved at runtime, so you do not re-package per signer.** On launch `libgkx.dylib` reads `com.apple.security.application-groups` from its own code signature, picks the first group whose container actually resolves, and redirects every `group.*` lookup there — including the strings hard-coded in Gboard's own binary. The same unsigned IPA therefore works when re-signed with anyone's certificate.
@@ -96,7 +96,7 @@ python tools/publish_release.py --asset dist/gboard-ntr-1.1-unsigned.ipa --versi
 
 Download URLs are pinned per tag instead of drifting with `latest`:
 ```
-https://github.com/IamNewHands/gboard-ntr/releases/download/v1.1/gboard-ntr-1.1-unsigned.ipa
+https://github.com/IamNewHands/gboard-ntr/releases/download/v1.2/gboard-ntr-1.2-unsigned.ipa
 ```
 To roll back, use the previous release's tag and version, e.g. `.../download/v1.0/gboard-ntr-1.0-unsigned.ipa`.
 

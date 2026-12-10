@@ -86,10 +86,10 @@ python tools/dict_converter.py --dir "%APPDATA%\Rime\dicts" -o "dist/user_dictio
 # 2. 注入打包（--app-group 可省略）
 python tools/inject.py --ipa "../ipa/Gboard_2.3.19.ipa" --dylib "dist/libgkx.dylib" `
   --dict "dist/user_dictionary.db" `
-  --out "dist/gboard-ntr-1.1-unsigned.ipa"
+  --out "dist/gboard-ntr-1.2-unsigned.ipa"
 
 # 3. 发布（--version 决定新 tag 与资产名；要覆盖旧版本才加 --in-place）
-python tools/publish_release.py --asset dist/gboard-ntr-1.1-unsigned.ipa --version 1.1 --refresh-sha
+python tools/publish_release.py --asset dist/gboard-ntr-1.2-unsigned.ipa --version 1.2 --refresh-sha
 ```
 
 **App Group 由 dylib 在运行时解析，不需要为每个签名者重新打包。** `libgkx.dylib` 启动时从本进程签名读 `com.apple.security.application-groups`，挑出第一个容器真的能解析的 group，然后把所有 `group.*` 查询（含 Gboard 原生代码里写死的字符串）重定向过去。所以同一份未签名 IPA，用任何人的证书重签都能用。
@@ -98,7 +98,7 @@ python tools/publish_release.py --asset dist/gboard-ntr-1.1-unsigned.ipa --versi
 
 下载地址按 tag 固定，不再随 `latest` 漂移：
 ```
-https://github.com/IamNewHands/gboard-ntr/releases/download/v1.1/gboard-ntr-1.1-unsigned.ipa
+https://github.com/IamNewHands/gboard-ntr/releases/download/v1.2/gboard-ntr-1.2-unsigned.ipa
 ```
 回退就换成上一条 release 的 tag 与版本号，例如 `.../download/v1.0/gboard-ntr-1.0-unsigned.ipa`。
 

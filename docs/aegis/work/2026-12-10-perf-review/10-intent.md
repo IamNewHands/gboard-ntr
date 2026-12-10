@@ -243,7 +243,6 @@ for (UIView *key in gActionDisplayKeys.allObjects) GXKReconcileActionDisplay(key
 **没有引入的副作用**：钩子挂在 `UIView` 上，但每次调用只做一次祖先判定，且 `gCurrentVC` 为空时立刻返回；`GXKInstallKeyDisplayMethod` 复用既有签名校验（void 返回 + 恰好一个对象参数），签名不符时整组不挂，退回原来的每帧重建。
 
 **契约**：`tests/test_perf.py::test_content_epoch_is_owned_by_structure_not_geometry` 锁定「布局回调不得推进代次」「两个结构钩子必须存在且走同一判据」「复用路径仍逐次复核」。
-| 不做 | 4. 词库再压缩 | — | — | 会伤输入质量 |
 
 **改法约束**：一次只改一条，装真机确认无回归再改下一条。热路径改动（P2）必须先有真机 profiling 基线，否则改完无法判断是变快还是变慢。
 
