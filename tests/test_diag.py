@@ -195,6 +195,49 @@ class DiagSwitchTest(unittest.TestCase):
         self.assertNotIn("find keys=", popup)
         self.assertNotIn("find defs=", popup)
 
+    def test_commit_reads_pre_text_before_hiding_panel(self) -> None:
+        """长按提交的去重分支不能是死代码。
+
+        GXKPunctHidePanel 会把 gPunctPreText 置 nil，而 GXKPunctCommit 靠它判断
+        「原生是否已经先提交了一次」。曾经先 HidePanel 再 Commit，于是 gPunctPreText
+        永远是 nil、去重分支永远进不去（真机日志里 pre=-1 就是铁证）。
+        """
+        popup = (DY / "punct_popup.h").read_text(encoding="utf-8")
+        commit = function_body(popup, "static void GXKPunctCommit(NSInteger index, NSString *preText)")
+        # 形参必须显式传入，不能在函数体里读已被清掉的全局。
+        self.assertNotIn("gPunctPreText", commit)
+        self.assertIn("nativeAlready", commit)
+        self.assertLess(commit.index("if (nativeAlready) [proxy deleteBackward];"),
+                        commit.index("[proxy insertText:ch];"))
+        hide = function_body(popup, "static void GXKPunctHidePanel(void) {")
+        self.assertIn("gPunctPreText = nil;", hide)
+        # 调用点：取 preText 必须在 HidePanel 之前。
+        ended = popup[popup.index("if (gr.state == UIGestureRecognizerStateEnded) {"):]
+        ended = ended[:ended.index("return;")]
+        self.assertLess(ended.index("NSString *preText = gPunctPreText;"),
+                        ended.index("GXKPunctHidePanel();"))
+        self.assertLess(ended.index("GXKPunctHidePanel();"), ended.index("GXKPunctCommit(index, preText);"))
+
+    def test_pair_counters_separate_attempts_from_completions(self) -> None:
+        """pairOk 只代表「宿主追加了一个字符」，不能当「补全成功」读。
+
+        真机日志里 pairOk=0 被误读成「补全全丢了」，其实那 11 次点的都是
+        ＋－／＊！@ 这类没有配对符的符号，closer=0 是正确行为。
+        """
+        self.assertIn("gDiagPairTry", self.diag)
+        self.assertIn("gDiagPairFilled", self.diag)
+        report = function_body(self.diag, "static NSString *GXKPunctDiagReport(void) {")
+        self.assertIn("pairTry=%lu", report)
+        self.assertIn("pairFilled=%lu", report)
+        self.assertIn("pairFilled=closer actually inserted", report)
+        # 补全窗口每打开一次记一次；真正插入 closer 的两处都要记 pairFilled。
+        self.assertEqual(self.symbol.count("gDiagPairTry++;"), 1)
+        self.assertEqual(self.symbol.count("gDiagPairFilled++;"), 2)
+        for site in ("GXKSymbolInsertPair(ch);", "GXKSymbolInsertPair(last);"):
+            start = self.symbol.rindex("if (closer", 0, self.symbol.index(site))
+            block = self.symbol[start:self.symbol.index(site)]
+            self.assertIn("gDiagPairFilled++;", block, site)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

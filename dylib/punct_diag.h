@@ -36,8 +36,12 @@ static NSString *gDiagLastHud;
 static NSTimeInterval gDiagT0;
 static NSTimeInterval gDiagFreezeUntil;
 static BOOL gDiagExpanded;
-static NSUInteger gDiagAttach, gDiagDetach, gDiagFast, gDiagFindHit, gDiagFindMiss;
-static NSUInteger gDiagFire, gDiagPairOk, gDiagPairTimeout, gDiagPairOffPage, gDiagPairGiveUp;
+// findHit/findScans 分开记：scans 是「全树扫描了几次」，hit 是「真正定位到键几次」。
+// 旧版把扫描次数记在 findMiss 上、findHit 从不自增，两个数读起来都是错的。
+static NSUInteger gDiagAttach, gDiagDetach, gDiagFast, gDiagFindHit, gDiagFindScans;
+// pairTry=补全窗口打开次数，pairFilled=真正补上了右半边几次，pairOk 保留为「追加判定通过」。
+static NSUInteger gDiagFire, gDiagPairTry, gDiagPairFilled, gDiagPairOk;
+static NSUInteger gDiagPairTimeout, gDiagPairOffPage, gDiagPairGiveUp;
 static NSUInteger gDiagChars;
 
 static NSString *GXKPunctDiagReport(void);
@@ -289,12 +293,15 @@ static NSString *GXKPunctDiagReport(void) {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"GXK punct diag v2\niOS=%@ ring=%lu\n",
      [UIDevice currentDevice].systemVersion, (unsigned long)gDiagRing.count];
-    [out appendFormat:@"counters attach=%lu detach=%lu fast=%lu findHit=%lu findMiss=%lu\n",
+    [out appendFormat:@"counters attach=%lu detach=%lu fast=%lu findHit=%lu findScans=%lu\n",
      (unsigned long)gDiagAttach, (unsigned long)gDiagDetach, (unsigned long)gDiagFast,
-     (unsigned long)gDiagFindHit, (unsigned long)gDiagFindMiss];
-    [out appendFormat:@"counters fire=%lu pairOk=%lu pairTimeout=%lu pairOffPage=%lu pairGiveUp=%lu\n",
-     (unsigned long)gDiagFire, (unsigned long)gDiagPairOk, (unsigned long)gDiagPairTimeout,
-     (unsigned long)gDiagPairOffPage, (unsigned long)gDiagPairGiveUp];
+     (unsigned long)gDiagFindHit, (unsigned long)gDiagFindScans];
+    [out appendFormat:@"counters fire=%lu pairTry=%lu pairFilled=%lu pairOk=%lu\n",
+     (unsigned long)gDiagFire, (unsigned long)gDiagPairTry, (unsigned long)gDiagPairFilled,
+     (unsigned long)gDiagPairOk];
+    [out appendFormat:@"counters pairTimeout=%lu pairOffPage=%lu pairGiveUp=%lu\n",
+     (unsigned long)gDiagPairTimeout, (unsigned long)gDiagPairOffPage,
+     (unsigned long)gDiagPairGiveUp];
     [out appendString:@"perf avg/max ms"];
     for (NSInteger i = 0; i < GXKPerfBuckets; i++) {
         if (!gPerfHits[i]) continue;
@@ -307,7 +314,10 @@ static NSString *GXKPunctDiagReport(void) {
                        "lang=language decision gd=native repaint grabbed grce=grace expired\n"
                        "perf beat=layout beat poll=0.2s tick tbs=G-icon row scan obst=obstacle table\n"
                        "comp=composing scan lang=gear-key scan punc=punct-key scan upd=one key updateView\n"
-                       "find xN=key lookup, N identical beats since it last changed\n"];
+                       "find xN=key lookup, N identical beats since it last changed\n"
+                       "fast=gesture still on last key (no scan) findScans=full-tree scans findHit=scan found the key\n"
+                       "pairTry=completion windows opened pairFilled=closer actually inserted pairOk=host appended 1 char\n"
+                       "pairOk>pairFilled is normal: non-pairing symbols (＋－／＊！@) are not supposed to be completed\n"];
     [out appendString:[gDiagRing componentsJoinedByString:@"\n"]];
     return out;
 }

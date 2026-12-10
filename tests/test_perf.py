@@ -719,7 +719,9 @@ class PerfContracts(unittest.TestCase):
         self.assertLess(find.index("if (diag && ident.length == 0) {"), find.index("GXKPunctKeyDefinitionID(v)"))
         self.assertNotIn("GXKPunctCollectTexts", find)
         # 拼日志字符串只能发生在 if (diag) 里面。
-        self.assertLess(find.index("if (diag) {"), find.index("gDiagFindMiss++"))
+        self.assertLess(find.index("if (diag) {"), find.index("gDiagFindScans++"))
+        # 扫描次数与命中次数分开记：旧版 findHit 从不自增、findMiss 装的是扫描次数。
+        self.assertLess(find.index("gDiagFindScans++;"), find.index("if (candidate) gDiagFindHit++;"))
         report = find[find.index("if (diag) {"):]
         self.assertIn("componentsJoinedByString", report)
 

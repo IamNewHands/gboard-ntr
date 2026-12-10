@@ -250,6 +250,7 @@ static void GXKSymbolPairAttempt(NSString *preText, UIView *anchor,
             if (closer0) {
                 gSymbolPairToken++;
                 gDiagPairOk++;
+                gDiagPairFilled++; // 真正补上了右半边
                 GXKSymbolInsertPair(ch);
             }
             return;
@@ -269,6 +270,7 @@ static void GXKSymbolPairAttempt(NSString *preText, UIView *anchor,
         if (closer) {
             gSymbolPairToken++; // 一次 fire 只补一次
             gDiagPairOk++;
+            gDiagPairFilled++; // 真正补上了右半边：pairOk 只代表「追加判定通过」
             GXKSymbolInsertPair(last);
         }
         return; // 追加了：要么补完，要么这一击本就不是成对符号
@@ -345,6 +347,7 @@ static void GXKSymbolFireEvent(id self, SEL _cmd, id bundle, id event) {
         // 一旦复查落空，补全就被静默跳过——那正是「有时只补半边」的来源之一。
         // 是否在符号页改由重试里的键视图锚点判定，那条判定不吃这个缓存。
         NSUInteger token = ++gSymbolPairToken;
+        gDiagPairTry++; // 补全窗口打开一次；成不成看后面的 pairFilled
         UIView *anchor = view; // 只在这一击的重试窗口内强引用，最多 120ms
         dispatch_async(dispatch_get_main_queue(), ^{
             GXKSymbolPairAttempt(preText, anchor, token, 0);

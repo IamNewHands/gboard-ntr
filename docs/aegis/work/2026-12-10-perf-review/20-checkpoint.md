@@ -249,3 +249,46 @@ run `48509680538` 在 `build` job 第 7 步 `Sign with ldid`——说明 `gkx.m`
 
 - 本机无 clang，代码未经编译；真机上是否仍有别的刷屏源要看 1.4 的日志。
 - `findHit` 仍是死值（`gDiagFindHit` 从未自增），`findMiss` 现在只统计去重后的行数。
+## 2026-12-10（后续）：修长按叠字 + 诊断计数改名（1.5）
+
+1.4 出包后的真机日志（`D:/GitHub_Clone/1a07455a-a395-4d32-9495-2b390984764f.txt`，
+248 行覆盖 50.8 秒）证明去重生效（1.3 的 270 行只够 2.5 秒），同时暴露一个真缺陷和三个错名字。
+
+### 真缺陷：长按提交的去重分支是死代码
+
+`punct_popup.h` 原来在 `UIGestureRecognizerStateEnded` 里先 `GXKPunctHidePanel()`
+再 `GXKPunctCommit(index)`；`GXKPunctHidePanel` 会把 `gPunctPreText` 置 nil，
+而 Commit 正是靠它判断「原生是否已经先提交过一次标点」。于是判断永远落空。
+真机证据：两次长按提交都记着 `cmt ... pre=-1`。
+
+改法：`GXKPunctCommit(NSInteger index, NSString *preText)` 改成显式传参，
+调用点先取 `NSString *preText = gPunctPreText;` 再 HidePanel；函数内不再读全局。
+日志加 `native=0/1`，下次真机能直接看出这个分支走没走。
+
+### 三个错名字
+
+| 旧 | 问题 | 新 |
+|---|---|---|
+| `findHit` | 从未自增，恒为 0 | 统计扫描真正定位到键的次数 |
+| `findMiss` | 装的是「全树扫描次数」 | 改名 `findScans` |
+| `pairOk` | 只代表「宿主追加了一个字符」 | 保留，另加 `pairTry` / `pairFilled` |
+
+`pairTry` 在 fire 里每开一次补全窗口加一次；`pairFilled` 只在真正
+`GXKSymbolInsertPair` 的两处加。这样 `pairOk > pairFilled` 就是正常现象
+（无配对符的 ＋－／＊！@ 本来就不该补），不会再被读成「补全全丢了」。
+
+legend 末尾补三行写清这些语义。
+
+### 结果
+
+全套 237 个 Python 测试通过（原 235 + 新增 2）：
+`test_commit_reads_pre_text_before_hiding_panel`、
+`test_pair_counters_separate_attempts_from_completions`；
+`test_perf.py` 的 `gDiagFindMiss++` 断言同步改为 `gDiagFindScans++`。
+`RELEASE_VERSION` 1.4→1.5、`BASE_VERSION` 1.3→1.4，正文模板 `release-body-1.5.md` 就位。
+
+### 还没验证的
+
+- 本机无 clang，代码未经编译。
+- 「成对补全」路径本身仍未被真机验证过：1.4 的 11 次点击全是无配对符符号，
+  日志里一次 `closer=1` 都没有。要验证得在符号页点 `（`、`「`、`【`。

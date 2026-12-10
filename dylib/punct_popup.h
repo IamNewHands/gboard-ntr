@@ -278,7 +278,10 @@ static UIView *GXKPunctFindKey(UIView *root) {
         [stack addObjectsFromArray:v.subviews];
     }
     if (diag) {
-        gDiagFindMiss++;
+        // 计数语义：scans 是全树扫描次数（不管找没找到），hit 是真正定位到键的次数。
+        // 旧版把扫描次数记成 findMiss，hit 从未自增，两个数都被误读。
+        gDiagFindScans++;
+        if (candidate) gDiagFindHit++;
         // 两行并一行、并且只在这个结果变化时才落盘：见 punct_diag.h 的 GXKPunctDiagFlushFind。
         GXKPunctDiagFlushFind([NSString stringWithFormat:
             @"keys=%lu visit=%lu hid=%lu bodyFail=%lu visFail=%lu dup=%lu cand=%d tail=%lu defHit=%lu ids=%@ defs=%@",
@@ -422,7 +425,10 @@ static NSInteger GXKPunctIndexAtPoint(CGPoint point) {
     return idx;
 }
 
-static void GXKPunctCommit(NSInteger index) {
+// preText 必须由调用方在隐藏弹层之前取：GXKPunctHidePanel 会把 gPunctPreText 清掉，
+// 而这里靠它判断「原生是否已经先提交过一次」。曾经先 HidePanel 再 Commit，
+// 导致 gPunctPreText 永远是 nil、去重分支永远进不去（真机日志 pre=-1）。
+static void GXKPunctCommit(NSInteger index, NSString *preText) {
     NSArray<NSString *> *items = GXKPunctCandidatesForPage(gPunctPage);
     if (index < 0 || index >= (NSInteger)items.count) return;
     NSString *ch = items[(NSUInteger)index];
@@ -434,14 +440,14 @@ static void GXKPunctCommit(NSInteger index) {
     // 但若原生仍然提交了一次标点，这里先撤掉它，避免叠字（只认「恰好追加一个字符」）。
     NSString *now = proxy.documentContextBeforeInput;
     if (![now isKindOfClass:[NSString class]]) now = @"";
-    if (gPunctPreText && now.length == gPunctPreText.length + 1 && [now hasPrefix:gPunctPreText]) {
-        [proxy deleteBackward];
-    }
+    BOOL nativeAlready = preText && now.length == preText.length + 1 && [now hasPrefix:preText];
+    if (nativeAlready) [proxy deleteBackward];
     [proxy insertText:ch];
     GXKImpact(UIImpactFeedbackStyleLight);
     // [DIAG-punct] 上屏结果：pre/now 长度能区分「原生先提交了一次」与「文本没动」。
-    GXKPunctDiagLog(@"cmt idx=%ld ch=%@ pre=%ld now=%ld", (long)index, ch,
-                    (long)(gPunctPreText ? gPunctPreText.length : -1), (long)now.length);
+    GXKPunctDiagLog(@"cmt idx=%ld ch=%@ pre=%ld now=%ld native=%d", (long)index, ch,
+                    (long)(preText ? (NSInteger)preText.length : -1), (long)now.length,
+                    (int)nativeAlready);
 }
 
 @interface GXKPunctGestureTarget : NSObject <UIGestureRecognizerDelegate>
@@ -496,8 +502,9 @@ static void GXKPunctCommit(NSInteger index) {
     }
     if (gr.state == UIGestureRecognizerStateEnded) {
         NSInteger index = gPunctIndex;
+        NSString *preText = gPunctPreText; // 必须在 HidePanel 之前取：它会清掉 gPunctPreText。
         GXKPunctHidePanel();
-        GXKPunctCommit(index);
+        GXKPunctCommit(index, preText);
         return;
     }
     GXKPunctHidePanel(); // Cancelled / Failed：什么也不上屏
