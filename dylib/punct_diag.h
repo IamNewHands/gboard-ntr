@@ -1,7 +1,7 @@
 // [DIAG-punct] 一次性诊断包：定位「，。？」键长按无反应 + 成对补全不稳定。
 //
 // 交付形态：常驻 HUD（左上角小胶囊，点一下展开看日志，长按复制全文到剪贴板）
-//          + 环形缓冲 300 行。之所以不用 Console.app：agent.md 红线⑥，
+//          + 不限行数的环形缓冲（原来 300 行，真机上只够 1.5 秒，已取消上限）。之所以不用 Console.app：agent.md 红线⑥，
 //          用户只走「复制 → 粘贴回聊天」这一条验收通道。
 //
 // 为什么默认收起：展开的 HUD 会盖住候选行，成对补全的复现需要正常打字；
@@ -19,7 +19,8 @@
 #ifndef GXK_PUNCT_DIAG_H
 #define GXK_PUNCT_DIAG_H
 
-#define GXK_DIAG_RING       300
+// 不再限制行数：300 行在真机上只够 1.5 秒，把「点了几次、切了几页」全截掉了。
+// 撑爆缓冲的是每帧两行的 find 刷屏，那个已在 GXKPunctDiagFlushFind 里改成变化才记。
 #define GXK_DIAG_HUD_LINES  7
 #define GXK_DIAG_HUD_ROW_H  9.5
 
@@ -64,7 +65,28 @@ static void GXKPunctDiagLog(NSString *fmt, ...) {
     }
     NSTimeInterval ms = (CACurrentMediaTime() - gDiagT0) * 1000.0;
     [gDiagRing addObject:[NSString stringWithFormat:@"%7.0f %@", ms, body]];
-    while (gDiagRing.count > GXK_DIAG_RING) [gDiagRing removeObjectAtIndex:0];
+}
+
+// ---- [DIAG-punct] find 去重 ----
+// GXKPunctFindKey 每个布局拍都跑，绝大多数时候结果一模一样。原来每帧刷两行，
+// 300 行环形缓冲 1.5 秒就满。现在同样的内容只在第一次出现时落一行，
+// 内容变了才再落一行并带上「重复了几次」；每重复 100 次补一行心跳，长会话也看得出还活着。
+static NSUInteger gDiagFindSame;
+static NSString *gDiagFindLast;
+
+static void GXKPunctDiagFlushFind(NSString *line) {
+    if (!line.length) return;
+    if (gDiagFindLast && [gDiagFindLast isEqualToString:line]) {
+        gDiagFindSame++;
+        if (gDiagFindSame % 100) return;
+        GXKPunctDiagLog(@"find same x%lu %@", (unsigned long)gDiagFindSame, line);
+        return;
+    }
+    if (gDiagFindLast) {
+        GXKPunctDiagLog(@"find x%lu %@", (unsigned long)(gDiagFindSame + 1), gDiagFindLast);
+    }
+    gDiagFindLast = line;
+    gDiagFindSame = 0;
 }
 
 // ---- [DIAG-perf] 真机耗时 ----
@@ -75,7 +97,7 @@ static void GXKPunctDiagLog(NSString *fmt, ...) {
 // 0.5 秒缓存的布尔比较，不取时钟、不分配、不拼串。输出进同一个环形缓冲，
 // HUD 展开直接看，长按复制粘贴回聊天。
 //
-// 只记 8 个桶的「均值 / 峰值」：每秒结算一行，不按次刷屏，300 行够看五分钟。
+// 只记 8 个桶的「均值 / 峰值」：每秒结算一行，不按次刷屏。
 #ifndef GXK_PERF_BUCKETS_DEFINED
 #define GXK_PERF_BUCKETS_DEFINED
 enum {
@@ -264,7 +286,8 @@ static NSString *GXKPunctDiagReport(void) {
                        "lp=long-press state cmt=commit pair=pair completion retry\n"
                        "lang=language decision gd=native repaint grabbed grce=grace expired\n"
                        "perf beat=layout beat poll=0.2s tick tbs=G-icon row scan obst=obstacle table\n"
-                       "comp=composing scan lang=gear-key scan punc=punct-key scan upd=one key updateView\n"];
+                       "comp=composing scan lang=gear-key scan punc=punct-key scan upd=one key updateView\n"
+                       "find xN=key lookup, N identical beats since it last changed\n"];
     [out appendString:[gDiagRing componentsJoinedByString:@"\n"]];
     return out;
 }

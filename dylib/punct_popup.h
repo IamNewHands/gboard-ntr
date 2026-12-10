@@ -279,12 +279,14 @@ static UIView *GXKPunctFindKey(UIView *root) {
     }
     if (diag) {
         gDiagFindMiss++;
-        GXKPunctDiagLog(@"find keys=%lu visit=%lu hid=%lu bodyFail=%lu visFail=%lu dup=%lu cand=%d tail=%lu defHit=%lu ids=%@",
-                        (unsigned long)seenKeys, (unsigned long)visited, (unsigned long)hiddenSkip,
-                        (unsigned long)bodyFail, (unsigned long)visibleFail, (unsigned long)dupes,
-                        candidate != nil, (unsigned long)stack.count, (unsigned long)defHits,
-                        [seenIdents componentsJoinedByString:@","]);
-        GXKPunctDiagLog(@"find defs=%@", [seenDefs componentsJoinedByString:@"|"]);
+        // 两行并一行、并且只在这个结果变化时才落盘：见 punct_diag.h 的 GXKPunctDiagFlushFind。
+        GXKPunctDiagFlushFind([NSString stringWithFormat:
+            @"keys=%lu visit=%lu hid=%lu bodyFail=%lu visFail=%lu dup=%lu cand=%d tail=%lu defHit=%lu ids=%@ defs=%@",
+            (unsigned long)seenKeys, (unsigned long)visited, (unsigned long)hiddenSkip,
+            (unsigned long)bodyFail, (unsigned long)visibleFail, (unsigned long)dupes,
+            candidate != nil, (unsigned long)stack.count, (unsigned long)defHits,
+            [seenIdents componentsJoinedByString:@","],
+            [seenDefs componentsJoinedByString:@"|"]]);
     }
     if (dupes) return nil;
     return stack.count ? nil : candidate;

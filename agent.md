@@ -182,17 +182,17 @@ python tools/inject.py `
   --ipa "../ipa/Gboard_2.3.19.ipa" `
   --dylib "dist/libgkx.dylib" `
   --dict "dist/user_dictionary.db" `
-  --out "dist/gboard-ntr-1.3-unsigned.ipa"
+  --out "dist/gboard-ntr-1.4-unsigned.ipa"
 #    只有要把包内字符串钉死成某个固定 group 时才加 --app-group "group.xxx"。
 #    若 dist 目录 ACL 拒绝创建临时目录（WinError 5），加 --keep 指向仓库外目录：
 #    --keep "<repo 外的临时目录>\gkx-pack-<tag>"，产物仍写 dist。
 
 # 5. 校验产物 Mach-O 与权限
-python tools/inspect_signed.py "dist/gboard-ntr-1.3-unsigned.ipa"
+python tools/inspect_signed.py "dist/gboard-ntr-1.4-unsigned.ipa"
 
 # 6. 发布到 GitHub Release —— 已由 CI 自动完成（push dylib/ 后 publish job 接管）
 #    本地手工兜底时才需要跑：
-python tools/publish_release.py --asset dist/gboard-ntr-1.3-unsigned.ipa --version 1.3 --repo IamNewHands/gboard-ntr --refresh-sha
+python tools/publish_release.py --asset dist/gboard-ntr-1.4-unsigned.ipa --version 1.4 --repo IamNewHands/gboard-ntr --refresh-sha
 #    CI 用的换 dylib 工具（在成品包上替换 Frameworks/libgkx.dylib）：
 python tools/swap_dylib.py --ipa <成品.ipa> --dylib <新.dylib> --out <新成品.ipa>
 ```

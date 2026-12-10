@@ -169,6 +169,28 @@ class DiagSwitchTest(unittest.TestCase):
         report = function_body(self.diag, "static NSString *GXKPunctDiagReport(void) {")
         self.assertIn("perf avg/max ms", report)
 
+    def test_ring_has_no_cap_and_find_lines_are_deduped(self) -> None:
+        """日志不再按行数截断，改成按内容去重。
+
+        真机 300 行只够 1.5 秒：GXKPunctFindKey 每帧刷两行，把「点了几次、
+        切了几页」全挤掉了。上限取消，刷屏的那两行改成内容变化才落盘。
+        """
+        self.assertNotIn("GXK_DIAG_RING", self.diag)
+        self.assertNotIn("removeObjectAtIndex:0", self.diag)
+
+        flush = function_body(self.diag, "static void GXKPunctDiagFlushFind(")
+        # 内容没变时先累加计数、不拼串；跨过 100 次才补一行心跳。
+        self.assertLess(flush.index("gDiagFindSame++"), flush.index("GXKPunctDiagLog("))
+        self.assertIn("% 100", flush)
+        # 内容变了要带上「重复了几次」，否则看不出这一行代表多少拍。
+        self.assertIn("gDiagFindSame + 1", flush)
+
+        popup = (DY / "punct_popup.h").read_text(encoding="utf-8")
+        self.assertIn("GXKPunctDiagFlushFind(", popup)
+        # 旧的每帧两行必须消失，否则上限取消了也照样刷屏。
+        self.assertNotIn("find keys=", popup)
+        self.assertNotIn("find defs=", popup)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

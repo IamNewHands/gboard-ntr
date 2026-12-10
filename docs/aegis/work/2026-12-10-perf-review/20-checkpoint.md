@@ -220,3 +220,32 @@ run `48509680538` 在 `build` job 第 7 步 `Sign with ldid`——说明 `gkx.m`
 - 等 `e33eced` 的 CI `publish` job 出 `v1.1`，核验：新 tag 存在、`v1.0` 资产未变、
   正文 SHA 与包一致。
 - 之后处理 `10-intent.md` 新增的第 11 条（遮挡表每帧重建），它比原清单任何一条都贵。
+
+## 2026-12-10（后续）：诊断日志取消行数上限（1.4）
+
+真机日志（`tests/f04fe49e-2a69-4bbe-a9a1-af145cd05d41.txt`）只有 **2.5 秒**：
+310 行里 135 组是「定位键没找到」的双行记录，每帧都写，把真正想看的「点了几次、
+切了几页、弹层出没出来」全挤掉了。用户要求取消这个限制。
+
+### 改动
+
+1. **取消 300 行上限**：删掉 `GXK_DIAG_RING` 与 `GXKPunctDiagLog` 里的
+   `removeObjectAtIndex:0` 裁剪。HUD 只显示最后 7 行（`GXK_DIAG_HUD_LINES`），
+   与缓冲长度无关，不受影响。
+2. **刷屏的两行改成变化才记**：`punct_diag.h` 新增 `GXKPunctDiagFlushFind`——
+   内容和上一拍完全一样时只累加 `gDiagFindSame`、不拼串不落行；变了才写一行并带
+   `find x37 ...`；每重复 100 次补一行心跳，长会话也看得出还在跑。
+   `punct_popup.h` 的 `GXKPunctFindKey` 把原来 `keys=...` 与 `defs=...` 两行并成一行。
+3. `tests/test_diag.py` 新增 `test_ring_has_no_cap_and_find_lines_are_deduped`：
+   断言没有 `GXK_DIAG_RING` / `removeObjectAtIndex:0`、去重先累加后拼串、带重复次数、
+   旧的 `find keys=` / `find defs=` 已消失。
+
+### 结果
+
+全套 235 个 Python 测试通过（原 234 + 新增 1）。`RELEASE_VERSION` 1.3→1.4、
+`BASE_VERSION` 1.2→1.3，正文模板 `release-body-1.4.md` 已就位，推送即出包。
+
+### 还没验证的
+
+- 本机无 clang，代码未经编译；真机上是否仍有别的刷屏源要看 1.4 的日志。
+- `findHit` 仍是死值（`gDiagFindHit` 从未自增），`findMiss` 现在只统计去重后的行数。
