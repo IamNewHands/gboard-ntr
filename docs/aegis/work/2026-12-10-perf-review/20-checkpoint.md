@@ -57,3 +57,36 @@ run `48509680538` 在 `build` job 第 7 步 `Sign with ldid`——说明 `gkx.m`
 2. **`NSUserDefaults` 单例化**（6 处）——仿 `GXKPhraseDefaults()`（`gkx.m:2297`）。
 
 热路径改动（KVC、装箱、扫描合并）必须先有真机 profiling 基线，本机做不到。
+
+---
+
+## 2026-12-10（后续）：泄漏已修，发布模型改为按版本发新包
+
+### 已完成并推送
+
+提交 `e33eced`（main），10 个文件：
+
+1. **修掉第 1 条泄漏**：`gkx_viewWillDisappear` 里清空 `gToolbarSelectAllText`/`At`；
+   `onCut` 判定 15 秒窗口过期时当场释放。`tests/test_perf.py` 新增两条契约守着。
+2. **发布模型改为每版一条 release**（用户要求：新增版本号、不覆盖旧包、可回退）：
+   - `tools/publish_release.py`：新增 `--version`（新建 tag `v<版本>`、资产名带版本号、
+     上传不带 `--clobber`）、`--in-place`（历史覆盖行为，保留 published_at 重置）；
+     `versioned_name` / `tag_exists` / `create_release` / `local_sha256`。
+   - `.github/workflows/build-dylib.yml`：顶部 `RELEASE_VERSION=1.1`、`BASE_VERSION=1.0`；
+     底包固定从 `v1.0` 取，产物按 `RELEASE_VERSION` 命名，发布走 `--version`。
+   - `docs/aegis/work/2026-12-10-perf-review/release-body-1.1.md`：1.1 的正文模板，
+     体积/SHA 由 `--refresh-sha` 回填。
+3. **`10-intent.md` 补逐条裁决**：第 2/3/5/7/8 条判定不做并写明前提为何失效，
+   第 6 条降 P3，第 9/10 条留待 profiling；补上原文漏掉的
+   `gToolbarContentEpoch` 每帧自增（遮挡表每帧重建），标为下一个该改的 P0。
+4. README.md / README.en.md / agent.md 的发布章节同步改写。
+
+验证：15 个 Python 测试文件全绿（含 `test_release.py` 25 项、`test_perf.py` 45 项）；
+`publish_release.main()` 用假 gh 离线跑通新版本流程（create → 两次不带 clobber 的上传 →
+回填正文 → 读回）。
+
+### 下一步
+
+- 等 `e33eced` 的 CI `publish` job 出 `v1.1`，核验：新 tag 存在、`v1.0` 资产未变、
+  正文 SHA 与包一致。
+- 之后处理 `10-intent.md` 新增的第 11 条（遮挡表每帧重建），它比原清单任何一条都贵。
