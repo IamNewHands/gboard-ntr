@@ -71,7 +71,9 @@ gboard-ntr/
 
 ## Build and publish
 
-**CI does everything (normal path)**: push a change under `dylib/`. CI compiles the new `libgkx.dylib`, downloads the released IPA, swaps the dylib inside it, then re-uploads and refreshes the release body.
+**CI does everything (normal path)**: push a change under `dylib/`. CI compiles the new `libgkx.dylib`, takes the previous release's IPA as the base package, swaps the dylib inside it, then **publishes a new release**: new tag, version in the asset name, and the old release left untouched so a broken build can be rolled back by reinstalling the previous one.
+
+**Shipping the next version**: edit `RELEASE_VERSION` (the version being published) and `BASE_VERSION` (the release used as the base package) at the top of `.github/workflows/build-dylib.yml`, and add `docs/aegis/work/2026-12-10-perf-review/release-body-<version>.md` as the release body. Size and SHA-256 can be placeholders — CI fills them in from the remote digests.
 
 **Local packaging** (when the dictionary or injection logic changed):
 
@@ -82,20 +84,21 @@ python tools/dict_converter.py --dir "%APPDATA%\Rime\dicts" -o "dist/user_dictio
 # 2. Inject and repack (--app-group is optional)
 python tools/inject.py --ipa "../ipa/Gboard_2.3.19.ipa" --dylib "dist/libgkx.dylib" `
   --dict "dist/user_dictionary.db" `
-  --out "dist/gboard-ntr-1.0-unsigned.ipa"
+  --out "dist/gboard-ntr-1.1-unsigned.ipa"
 
-# 3. Publish
-python tools/publish_release.py --asset dist/gboard-ntr-1.0-unsigned.ipa --refresh-sha
+# 3. Publish (--version sets the new tag and asset name; --in-place overwrites an old release)
+python tools/publish_release.py --asset dist/gboard-ntr-1.1-unsigned.ipa --version 1.1 --refresh-sha
 ```
 
 **The App Group is resolved at runtime, so you do not re-package per signer.** On launch `libgkx.dylib` reads `com.apple.security.application-groups` from its own code signature, picks the first group whose container actually resolves, and redirects every `group.*` lookup there — including the strings hard-coded in Gboard's own binary. The same unsigned IPA therefore works when re-signed with anyone's certificate.
 
 `--app-group` is now optional: **omit it to leave the packaged strings untouched** and let runtime resolution handle it. Pass it only when you deliberately want to pin the in-package string to one fixed group (then `inject.py` rewrites the native Mach-O strings in place).
 
-Fixed download URL:
+Download URLs are pinned per tag instead of drifting with `latest`:
 ```
-https://github.com/IamNewHands/gboard-ntr/releases/latest/download/gboard-ntr-1.0-unsigned.ipa
+https://github.com/IamNewHands/gboard-ntr/releases/download/v1.1/gboard-ntr-1.1-unsigned.ipa
 ```
+To roll back, use the previous release's tag and version, e.g. `.../download/v1.0/gboard-ntr-1.0-unsigned.ipa`.
 
 ---
 

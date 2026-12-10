@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """发布链路契约：CI 换 dylib 后必须真的把包发出去，且正文 SHA 跟着换。"""
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -103,12 +104,22 @@ class PublishContracts(unittest.TestCase):
         self.assertIn("def upload_with_retry", self.source)
         self.assertIn("attempts", self.source)
 
-    def test_published_at_is_reset_after_upload(self):
+    def test_published_at_is_reset_only_when_overwriting_in_place(self):
+        # 新建版本时 published_at 天然就是这次的时间；只有 --in-place 就地覆盖旧 tag
+        # 才需要「置草稿 -> 立刻发布」把时间拉回来，别让新版本白走一遍 404 窗口。
         body = function_body(self.source, "def main():")
-        self.assertLess(body.index('"--draft"'), body.index('"--draft=false"'))
+        self.assertIn("if args.in_place:", body)
+        inplace = body[body.index("if args.in_place:"):]
+        self.assertLess(inplace.index('"--draft"'), inplace.index('"--draft=false"'))
 
     def test_size_mismatch_fails_closed(self):
         self.assertIn("资产大小不一致", self.source)
+
+    def test_body_digest_falls_back_to_the_local_file(self):
+        # 老版本 gh 不返回 digest；没有兜底就会把「待 CI 出包后填」原样留在正文里。
+        body = function_body(self.source, "def main():")
+        self.assertIn("local_sha256(path)", body)
+        self.assertIn("def local_sha256(", self.source)
 
 
 class WorkflowContracts(unittest.TestCase):
@@ -141,7 +152,7 @@ class WorkflowContracts(unittest.TestCase):
     def test_publish_job_ships_the_standalone_dylib_too(self):
         """装过补丁的人只换 dylib，不该被迫重下 34 MB 整包。"""
         publish = self.text.split("publish:", 1)[1]
-        self.assertIn("--asset dist/gboard-ntr-1.0-unsigned.ipa", publish)
+        self.assertIn('--asset "dist/gboard-ntr-${RELEASE_VERSION}-unsigned.ipa"', publish)
         self.assertIn("--asset new/libgkx.dylib", publish)
         # dylib 必须先由 build job 上传成 artifact 才拿得到。
         self.assertIn("name: libgkx", self.text)
@@ -155,10 +166,59 @@ class WorkflowContracts(unittest.TestCase):
         self.assertLess(publish.index("tools/nib_left_column.py"),
                         publish.index("tools/swap_dylib.py"))
 
-    def test_publish_job_downloads_current_release_ipa(self):
+    def test_publish_job_downloads_the_pinned_base_release_ipa(self):
+        # 底包是「换 dylib 的基底」，固定成 BASE_VERSION；本次要发的版本号是
+        # RELEASE_VERSION，两者不能混——混了就会拿上一版去发下一版。
         publish = self.text.split("publish:", 1)[1]
-        self.assertIn("gh release download v1.0", publish)
-        self.assertIn("--pattern gboard-ntr-1.0-unsigned.ipa", publish)
+        self.assertIn('gh release download "v${BASE_VERSION}"', publish)
+        self.assertIn('--pattern "gboard-ntr-${BASE_VERSION}-unsigned.ipa"', publish)
+
+    def test_publish_job_opens_a_new_release_instead_of_overwriting(self):
+        publish = self.text.split("publish:", 1)[1]
+        self.assertIn('--version "${RELEASE_VERSION}"', publish)
+        self.assertNotIn("--in-place", publish)
+
+
+class VersionedReleaseContracts(unittest.TestCase):
+    """每个版本一条 release：旧包一个字节都不动，回退就是回到上一条重装。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.source = (ROOT / "tools/publish_release.py").read_text(encoding="utf-8")
+        cls.text = WORKFLOW.read_text(encoding="utf-8")
+
+    def test_asset_name_carries_the_new_version(self):
+        self.assertEqual(
+            publish_release.versioned_name("gboard-ntr-1.0-unsigned.ipa", "1.1"),
+            "gboard-ntr-1.1-unsigned.ipa")
+        # dylib 不分版本：装过旧版的人换的还是同一个文件名。
+        self.assertEqual(publish_release.versioned_name("libgkx.dylib", "1.1"), "libgkx.dylib")
+
+    def test_asset_name_without_a_version_refuses_to_guess(self):
+        with self.assertRaises(SystemExit):
+            publish_release.versioned_name("something.ipa", "1.1")
+
+    def test_existing_tag_is_never_overwritten_by_a_new_version(self):
+        create = function_body(self.source, "def create_release(")
+        self.assertIn("tag_exists(tag, repo_args)", create)
+        self.assertIn("--in-place", create)
+        self.assertNotIn("--clobber", create)
+
+    def test_clobber_is_reachable_only_through_in_place(self):
+        body = function_body(self.source, "def main():")
+        self.assertIn("if args.in_place:", body)
+        self.assertIn("upload_with_retry(tag, path, repo_args)", body)
+        # 新版本那条路必须显式关掉 clobber：同名资产上传失败才是防覆盖闸门。
+        self.assertIn("upload_with_retry(tag, path, repo_args, clobber=False)", body)
+
+    def test_version_and_in_place_are_mutually_exclusive(self):
+        body = function_body(self.source, "def main():")
+        self.assertIn("args.in_place and args.version", body)
+
+    def test_release_notes_for_the_version_ship_with_the_repo(self):
+        version = re.search(r"RELEASE_VERSION:\s*'([\d.]+)'", self.text).group(1)
+        notes = ROOT / ("docs/aegis/work/2026-12-10-perf-review/release-body-%s.md" % version)
+        self.assertTrue(notes.is_file(), "CI 会读 %s，缺了 publish job 直接失败" % notes)
 
 
 if __name__ == "__main__":

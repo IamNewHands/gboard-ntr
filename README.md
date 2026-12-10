@@ -73,7 +73,9 @@ gboard-ntr/
 
 ## 🛠️ 构建与发布
 
-**CI 全自动（常规路径）**：push 改动 `dylib/` 即可。CI 编译出新的 `libgkx.dylib`，下载 Release 上那份成品 IPA，替换其中的 dylib 后覆盖上传并刷新正文哈希。
+**CI 全自动（常规路径）**：push 改动 `dylib/` 即可。CI 编译出新的 `libgkx.dylib`，以上一版成品 IPA 为底包换掉里面的 dylib，再**发成一条新的 release**：新 tag、资产名带新版本号，旧版本原样保留，装出问题直接回到上一条重装。
+
+**发下一版**：改 `.github/workflows/build-dylib.yml` 顶部的 `RELEASE_VERSION`（本次要发的版本号）与 `BASE_VERSION`（拿来当底包的那一版），并在 `docs/aegis/work/2026-12-10-perf-review/` 下写一份 `release-body-<版本>.md` 当正文。体积与 SHA-256 可以先留占位，CI 会按远端真实摘要回填。
 
 **本地手工出包**（改了词库或注入逻辑时）：
 
@@ -84,20 +86,21 @@ python tools/dict_converter.py --dir "%APPDATA%\Rime\dicts" -o "dist/user_dictio
 # 2. 注入打包（--app-group 可省略）
 python tools/inject.py --ipa "../ipa/Gboard_2.3.19.ipa" --dylib "dist/libgkx.dylib" `
   --dict "dist/user_dictionary.db" `
-  --out "dist/gboard-ntr-1.0-unsigned.ipa"
+  --out "dist/gboard-ntr-1.1-unsigned.ipa"
 
-# 3. 发布
-python tools/publish_release.py --asset dist/gboard-ntr-1.0-unsigned.ipa --refresh-sha
+# 3. 发布（--version 决定新 tag 与资产名；要覆盖旧版本才加 --in-place）
+python tools/publish_release.py --asset dist/gboard-ntr-1.1-unsigned.ipa --version 1.1 --refresh-sha
 ```
 
 **App Group 由 dylib 在运行时解析，不需要为每个签名者重新打包。** `libgkx.dylib` 启动时从本进程签名读 `com.apple.security.application-groups`，挑出第一个容器真的能解析的 group，然后把所有 `group.*` 查询（含 Gboard 原生代码里写死的字符串）重定向过去。所以同一份未签名 IPA，用任何人的证书重签都能用。
 
 `--app-group` 现在是可选的：**省略时保留原包字符串不动**，交给运行时解析。只有当你确实想把包内字符串钉死成某个固定 group 时才传它（此时 `inject.py` 会原地改写原生 Mach-O 字符串）。
 
-固定下载地址：
+下载地址按 tag 固定，不再随 `latest` 漂移：
 ```
-https://github.com/IamNewHands/gboard-ntr/releases/latest/download/gboard-ntr-1.0-unsigned.ipa
+https://github.com/IamNewHands/gboard-ntr/releases/download/v1.1/gboard-ntr-1.1-unsigned.ipa
 ```
+回退就换成上一条 release 的 tag 与版本号，例如 `.../download/v1.0/gboard-ntr-1.0-unsigned.ipa`。
 
 ---
 

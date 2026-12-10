@@ -1730,6 +1730,12 @@ static void GXKUpdateToolbar(UIViewController *vc) {
     // 刚点过「全选」：把当时记下的内容直接剪切，等价于"全选→剪切"，不要求系统选区。
     NSTimeInterval since = [NSDate timeIntervalSinceReferenceDate] - gToolbarSelectAllAt;
     NSString *remembered = gToolbarSelectAllText;
+    // 窗口一过这份文本就没用了：当场放掉，别让整篇正文常驻到下一次全选。
+    if (remembered && (since < 0.0 || since > GXK_SELECT_ALL_WINDOW)) {
+        gToolbarSelectAllText = nil;
+        gToolbarSelectAllAt = 0;
+        remembered = nil;
+    }
     if (remembered.length && since >= 0.0 && since <= GXK_SELECT_ALL_WINDOW) {
         NSString *before = proxy.documentContextBeforeInput ?: @"";
         NSString *after = proxy.documentContextAfterInput ?: @"";
@@ -1940,6 +1946,10 @@ static void gkx_viewWillDisappear(id self, SEL _cmd, BOOL animated) {
         GXKDetachActionKey();
         GXKDetachLangKey(); // 齿轮键覆盖层随键盘一起撤走，原生图标按存档还原。
         GXKDetachToolbar(); // 扩展隐藏后工具条随宿主一起撤走，下次出现重新定位。
+        // 「全选」记下的整篇正文必须随会话清掉：15 秒窗口过期后它仍被强引用，
+        // 用户不点剪切就一直挂在键盘扩展里，等于给 Jetsam 留了个常驻大对象。
+        gToolbarSelectAllText = nil;
+        gToolbarSelectAllAt = 0;
         GXKDetachPhrasesPanel(); // 常用语面板随扩展隐藏一起撤走。
         GXKPunctPopupTeardown(); // 标点长按弹层与手势一并撤销，下次出现重新挂。
         GXKSymbolResetPageState(); // 回拼音任务/双击状态不跨键盘会话。

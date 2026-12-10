@@ -35,7 +35,7 @@ gboard-ntr/
 │   ├── dict_converter.py              # 词库转换器：万象词库解析、声调清洗、6万词容量上限与零 comment 紧凑 Protobuf 序列化
 │   └── inspect_signed.py              # 签名与 Mach-O 结构自检工具
 ├── dist/                              # 本地构建输出与产物目录
-│   ├── gboard-ntr-1.0-unsigned.ipa        # 重打包最新未签名 IPA
+│   ├── gboard-ntr-1.1-unsigned.ipa        # 重打包最新未签名 IPA
 │   ├── user_dictionary.db             # 紧凑万象词库 (1.61 MB)
 │   └── libgkx.dylib                   # CI 编译下载的动态库 (约 60 KB)
 ├── README.md                          # 仓库主说明与开发规范
@@ -140,11 +140,12 @@ gboard-ntr/
 
 * **历史教训（2026-11-20）**：当天连出三包（c86e7cb / 5b6bd55 / 61b8d32），每次都重打了 `dist/gboard-ntr-1.0-unsigned.ipa`、都跑了 CI、都做了逐文件验包，但 Release 页面上的资产一直是上一版的（正文 SHA 与实际包不符），用户第二次问「为什么又没发布 release」。根因不是漏操作，是流程里根本没有这一步：`README` 的第 3 步止于「本地注入打包」，`agent.md` 的速查止于「校验产物」，两个文档都没有写「上传 Release」。
 * **开发准则**：
-  1. **打包的最后一步是发布，现在由 CI 强制。** push 动了 `dylib/` 就会触发 `build` → `publish`：CI 下载 Release 上的成品 IPA，用 `tools/swap_dylib.py` 换掉 `Frameworks/libgkx.dylib`，再调 `tools/publish_release.py` 覆盖上传。**必须确认 `publish` job 绿了**；只看到 `build` 绿不等于发出去。
-  2. **只维护一条 release。** tag 固定 `v1.0`，资产名固定 `gboard-ntr-1.0-unsigned.ipa`，就地 `--clobber` 覆盖；下载地址 `releases/latest/download/gboard-ntr-1.0-unsigned.ipa` 因此长期有效。不要新建 tag、不要堆积多个 release。
-  3. **`--clobber` 不会刷新 `published_at`。** 它只换文件，页面时间仍停在 tag 首次发布那天，看起来像没更新。`publish_release.py` 用「置草稿 → 立刻发布」把时间重置成本次出包时间（约 1 秒下载链接 404 窗口，已接受）。
+  1. **打包的最后一步是发布，现在由 CI 强制。** push 动了 `dylib/` 就会触发 `build` → `publish`：CI 以上一版成品 IPA 为底包，用 `tools/swap_dylib.py` 换掉 `Frameworks/libgkx.dylib`，再调 `tools/publish_release.py --version <新版本>` **新建一条 release**。**必须确认 `publish` job 绿了**；只看到 `build` 绿不等于发出去。
+  2. **每个版本一条 release，旧版本永不覆盖。** 新 tag 是 `v<版本>`（如 `v1.1`），资产名带同一个版本号（`gboard-ntr-1.1-unsigned.ipa`）。旧 tag 的资产一个字节都不动——装新包出问题，用户直接回到上一条 release 重装，不必等修。默认上传**不带** `--clobber`，同名资产会直接失败，这就是防覆盖闸门；确实要重发同一版本号必须显式 `--in-place`。
+  3. **`--in-place` 才会遇到 `published_at` 不刷新的坑。** `--clobber` 只换文件，页面时间仍停在 tag 首次发布那天；`publish_release.py` 在这条路上补「置草稿 → 立刻发布」把时间重置（约 1 秒下载链接 404 窗口，已接受）。新建版本不需要这一步，发布时间天然是本次。
   4. **发布后必须读回校验三项**：`publishedAt` 是刚才的时间、资产 size 与 `dist/` 一致、正文 SHA-256 等于本包哈希。三项任一不符就是没发成。
-  5. **正文里的 SHA-256 要跟着换。** 资产换了但正文还写旧哈希，等于告诉用户下载了一个校验不过的包。
+  5. **正文里的 SHA-256 要跟着换。** 资产换了但正文还写旧哈希，等于告诉用户下载了一个校验不过的包。CI 里 `--notes-file` 先写正文、`--refresh-sha` 再回填体积与哈希，是先后两步而不是二选一。
+  6. **发下一版改两个数、写一份正文。** `build-dylib.yml` 顶部 `RELEASE_VERSION`（本次发的版本号）与 `BASE_VERSION`（当底包的那一版），正文放 `docs/aegis/work/2026-12-10-perf-review/release-body-<版本>.md`。漏了正文文件，`publish` job 直接失败——`tests/test_release.py` 会先拦住。
 
 ### 🚫 避坑 12：App Group 不许写死成某个人的 team 值
 
@@ -181,21 +182,21 @@ python tools/inject.py `
   --ipa "../ipa/Gboard_2.3.19.ipa" `
   --dylib "dist/libgkx.dylib" `
   --dict "dist/user_dictionary.db" `
-  --out "dist/gboard-ntr-1.0-unsigned.ipa"
+  --out "dist/gboard-ntr-1.1-unsigned.ipa"
 #    只有要把包内字符串钉死成某个固定 group 时才加 --app-group "group.xxx"。
 #    若 dist 目录 ACL 拒绝创建临时目录（WinError 5），加 --keep 指向仓库外目录：
 #    --keep "<repo 外的临时目录>\gkx-pack-<tag>"，产物仍写 dist。
 
 # 5. 校验产物 Mach-O 与权限
-python tools/inspect_signed.py "dist/gboard-ntr-1.0-unsigned.ipa"
+python tools/inspect_signed.py "dist/gboard-ntr-1.1-unsigned.ipa"
 
 # 6. 发布到 GitHub Release —— 已由 CI 自动完成（push dylib/ 后 publish job 接管）
 #    本地手工兜底时才需要跑：
-python tools/publish_release.py --asset dist/gboard-ntr-1.0-unsigned.ipa --repo IamNewHands/gboard-ntr --refresh-sha
+python tools/publish_release.py --asset dist/gboard-ntr-1.1-unsigned.ipa --version 1.1 --repo IamNewHands/gboard-ntr --refresh-sha
 #    CI 用的换 dylib 工具（在成品包上替换 Frameworks/libgkx.dylib）：
 python tools/swap_dylib.py --ipa <成品.ipa> --dylib <新.dylib> --out <新成品.ipa>
 ```
 
-> **发布不是可选项。** push 后必须确认 `publish` job 绿了；Release 资产没换就等于没发布。
-> 验收：`gh release view v1.0 --json publishedAt,assets` 的 `publishedAt` 是刚才的时间、
-> 资产 size 与产物一致、正文 SHA-256 等于本包哈希。
+> **发布不是可选项。** push 后必须确认 `publish` job 绿了；没有新 release 就等于没发布。
+> 验收：`gh release view v1.1 --json publishedAt,assets` 的 `publishedAt` 是刚才的时间、
+> 资产 size 与产物一致、正文 SHA-256 等于本包哈希；同时 `gh release list` 里旧版本仍在。

@@ -1,8 +1,8 @@
 # 内存占用与运行时流畅度：静态分析清单
 
 > 状态：**纯静态分析，未在真机上做过 profiling**。下文「影响大小」是按代码热路径出现频率与代价估的排序，不是实测数字。
-> 基线：`23b85be`（App Group 运行时解析落地后）。
-> 本文只做记录，不含任何代码改动。
+> 基线：`23b85be`（App Group 运行时解析落地后），复核于 `fe871fc`。
+> 初版只做记录；**2026-12-10 复核后**逐条给出裁决，见文末「复核结论」。第 1 条已按结论落地，其余条目多数降级或判定不做。
 
 ## 分析方法与已知局限
 
@@ -39,6 +39,8 @@ gToolbarSelectAllAt = [NSDate timeIntervalSinceReferenceDate];
 
 **修法**：`viewWillDisappear` 里加 `gToolbarSelectAllText = nil;`；`onCut` 判超时分支后同样置 nil。
 
+> **已修（1.1）**：两处都落地了，`tests/test_perf.py` 的 `test_select_all_snapshot_is_released_when_the_session_ends` 与 `test_cut_drops_the_snapshot_once_the_reuse_window_has_passed` 守着。
+
 ---
 
 ### 2. `NSUserDefaults` 反复新建（6 处）
@@ -53,6 +55,8 @@ gToolbarSelectAllAt = [NSDate timeIntervalSinceReferenceDate];
 
 **修法**：仿照已有的 `GXKPhraseDefaults()`（`gkx.m:2297`）加一个 `GXKGroupDefaults()` 单例，6 处全部改用。`GXKPhraseDefaults` 已经是「static 缓存 + tried 标记」的正确写法，直接复用那个模式。
 
+> **复核：前提已失效，不做。** `23b85be` 的 `GXKRedirectAppGroup`（`gkx.m:115-121`）只接管 `group.*` 前缀，同名前缀的 `initWithSuiteName:` 由 Foundation 返回缓存实例，所以「每半秒新建一个 defaults 对象」这件事本身已经不成立了——剩下的 6 处只是分配一个轻量对象再交给 swizzle 收敛，没有可省的重复解析。真要省，也只有 `GXKPunctDiagEnabled` 那条 0.5 秒一次的布尔读取值得缓存**布尔值**，与单例化无关。
+
 ---
 
 ### 3. `gViewKindCache` 无上限、无清理
@@ -64,6 +68,8 @@ gToolbarSelectAllAt = [NSDate timeIntervalSinceReferenceDate];
 实际风险低：类指针总数就几十个（Gboard 的视图类有限），缓存条目数有天然上界。但如果宿主在某些路径上动态生成类（KVO 会生成 `NSKVONotifying_*` 子类），条目会缓慢增长。
 
 **修法**：低成本。可以在 `viewWillDisappear` 里清空，或改成 `NSMapTable` 带容量上限。优先级低于前两条。
+
+> **复核：不做。** 上界就是「进程里出现过的视图类数量」，几十条封顶；`viewWillDisappear` 清空反而让下次出现时全部重新 `NSStringFromClass`，把省下的内存换成每次重建的成本。
 
 ---
 
@@ -109,6 +115,11 @@ NSNumber *cached = gViewKindCache[key];
 
 **风险**：这是最热的路径，改错会直接崩键盘。一次只改一处，真机验证。
 
+> **复核：降级为「技术成立、体感为零」，不做。**
+> - KVC 那一段只在 `kind == GXKViewKindComposing` 的分支里跑（`gkx.m:395-409`），不是每个节点都走；整趟扫描还有 `GXK_COMPOSING_SCAN_MIN_INTERVAL` 0.25 秒节流（`gkx.m:441/458`）。原文把它写成「每个节点都付」是错的。
+> - 真正每节点都付的只有类名判定的 `NSValue` + `NSNumber` + 字典查找（`gkx.m:328-346`）。1500 节点 × 每秒 4 次 ≈ 几十微秒/次，键盘 60fps 的预算是 16.7ms/帧，占比不到 0.5%。
+> - 结论：改它要动最热路径、要真机验证，换来的收益测不出来。等真机 Time Profiler 里它排进前几名再说。
+
 ---
 
 ### 6. `sizeWithAttributes` 在每键 reconcile 里重复测量
@@ -127,6 +138,8 @@ CGSize textSize = font ? [title sizeWithAttributes:@{NSFontAttributeName:font}] 
 
 **修法**：按 `(标题, 字体指针)` 缓存 `CGSize`，字体变了才重测。三个标题 × 一两种字体 = 个位数缓存条目。
 
+> **复核：成立但收益极小，降 P3。** 三个键 × 每秒 5 次 × 一次短标题排版，实测量级远低于 0.5ms/秒。做与不做都不影响体感，属于「顺手改可以，别专门为它排期」。
+
 ---
 
 ### 7. `NSHashTable.allObjects` 每次分配数组
@@ -141,6 +154,8 @@ for (UIView *key in gActionDisplayKeys.allObjects) GXKReconcileActionDisplay(key
 
 **修法**：改用 `objectEnumerator` 边遍历边处理。**注意**：这三处的原写法都是「先快照、后遍历中可能改表」，直接换成 `objectEnumerator` 会改变语义（遍历中修改哈希表是未定义行为）。必须逐处确认循环体里有没有 `addObject` / `removeObject`，没有才能换。
 
+> **复核：不做。** 每秒 5 次、每次几个元素的数组分配，是 ARC 里最便宜的那种临时对象。已逐处核过 `GXKRetireActionDisplay`（`action_key_display.h:86-117`）——它不动哈希表，所以换枚举确实安全，但省下来的是每秒 5 个短命小数组，收益在噪声里。
+
 ---
 
 ### 8. `GXKKeyIsVisible` 在扫描循环里的坐标转换
@@ -150,6 +165,8 @@ for (UIView *key in gActionDisplayKeys.allObjects) GXKReconcileActionDisplay(key
 每次调用都做 `convertRect:toView:` 并沿 superview 链逐级裁剪。在 1500 节点扫描里，每个候选键都要付一次 O(深度) 的坐标转换。
 
 **修法**：先按 `restorationIdentifier` 与类指针筛出候选，再判可见性。现有代码已部分做到（先判 `isKindOfClass` 再判 `GXKKeyIsVisible`），但 `GXKFindNineKeyEmojiKey` 对每个九键体也调了一次。
+
+> **复核：已被定位缓存覆盖，不做。** `gkx.m:619-622` 的定位缓存让「同一个布局里键实例稳定」成为前提，扫描不再每拍都从 root 重走；剩下的可见性判定次数已经跟着降下来。再提前筛只是把同一次判定挪个位置。
 
 ---
 
@@ -166,6 +183,8 @@ for (UIView *key in gActionDisplayKeys.allObjects) GXKReconcileActionDisplay(key
 同一次布局回调里（`gkx_viewDidLayoutSubviews`，`gkx.m:1870`）可能先后触发其中好几套，每套都从 `root` 重新走一遍。
 
 **修法**：一次遍历同时收集所有需要的东西，用结构体传出。改动面大、风险高，收益取决于实际重叠程度——**建议先 profiling 确认重叠再动手**，不要凭直觉合并。
+
+> **复核：同意「先 profiling」。** 五套扫描各自都有独立快路径，不是五遍裸遍历：composing 有 0.25 秒节流；toolbar 有 band 缓存 + epoch；标点有手势快路径（`punct_popup.h:559-576`）；符号页有缓存。合并的前提是它们在**同一次布局回调**里真的都重建，这一点没有 profiling 就是猜。
 
 ---
 
@@ -186,18 +205,31 @@ for (UIView *key in gActionDisplayKeys.allObjects) GXKReconcileActionDisplay(key
 
 ---
 
-## 三、优先级建议
+## 三、复核结论
 
-| 优先级 | 条目 | 风险 | 预估耗时 | 需要真机验证 |
-|---|---|---|---|---|
-| P0 | 1. `gToolbarSelectAllText` 泄漏 | 无 | 5 分钟 | 否 |
-| P0 | 2. `NSUserDefaults` 单例化 | 低 | 15 分钟 | 是 |
-| P1 | 6. 标题尺寸缓存 | 低 | 20 分钟 | 是 |
-| P1 | 7. `allObjects` 换枚举 | 中（语义） | 20 分钟 | 是 |
-| P2 | 5. KVC / 装箱 | 高 | 1 小时 | 必须 |
-| P2 | 8. 可见性判定提前筛 | 中 | 40 分钟 | 必须 |
-| P3 | 3. `gViewKindCache` 清理 | 低 | 10 分钟 | 否 |
-| P3 | 9. 扫描合并 | 高 | 半天 | 必须 |
+| 条目 | 裁决 | 依据 |
+|---|---|---|
+| 1. `gToolbarSelectAllText` 泄漏 | **已修** | 键盘隐藏时清空；剪切时窗口过期当场释放 |
+| 2. `NSUserDefaults` 单例化 | **不做（前提失效）** | swizzle 后同名 suite 返回缓存实例，6 处只剩对象分配 |
+| 3. `gViewKindCache` 清理 | **不做** | 上界=类指针数；清空会让下次全部重建 |
+| 4. 词库再压 | **不做** | 再压直接伤输入质量 |
+| 5. KVC / 装箱 | **不做（技术成立、体感为零）** | KVC 只在 composing 分支且 0.25 秒节流；装箱约几十微秒/次 |
+| 6. 标题尺寸缓存 | **P3 降级** | 量级 < 0.5ms/秒 |
+| 7. `allObjects` 换枚举 | **不做** | 每秒 5 个几元素数组，收益在噪声里 |
+| 8. 可见性提前筛 | **不做（已被定位缓存覆盖）** | `gkx.m:619-622` |
+| 9. 合并五套扫描 | **先 profiling** | 五套各有独立快路径，重叠程度未知 |
+| 10. 轮询参数再收 | **先诊断** | 布局与文本回调都已 seq 合并 |
+| 11. 遮挡表每帧重建（**原文漏掉**） | **P0，下一个该改的** | 见下节 |
+
+### 11. `gToolbarContentEpoch` 每次布局回调都自增（原文漏掉的最贵一处）
+
+**位置**：`gkx_viewDidLayoutSubviews` 里的 `gToolbarContentEpoch++`（`gkx.m:1875`）。
+
+遮挡表的重建条件是 `gToolbarObstacleEpoch != gToolbarContentEpoch`（`toolbar_visibility.h:97-99`），而布局回调每次都会把 `gToolbarContentEpoch` 加一——等于每个布局周期都判定「内容变了」，重建上限 800 节点的原生遮挡表。
+
+这和上面 10 条不是一个量级：那 10 条省的是微秒，这条省的是每帧一次 800 节点遍历。**它比本清单里任何一条都贵**，而且改法明确：只有真正改变「谁挡着 band」的事件（键盘体出现/消失、视图增删、工具栏自己注册）才该动 epoch，纯几何回调不该动。
+
+**状态**：尚未改动。改之前要先确认 `gToolbarObstacleEpoch` 与 `gToolbarContentEpoch` 各自被谁写，别把「内容真的变了」的路径一起掐掉。
 | 不做 | 4. 词库再压缩 | — | — | 会伤输入质量 |
 
 **改法约束**：一次只改一条，装真机确认无回归再改下一条。热路径改动（P2）必须先有真机 profiling 基线，否则改完无法判断是变快还是变慢。

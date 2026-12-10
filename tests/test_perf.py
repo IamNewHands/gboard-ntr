@@ -636,6 +636,20 @@ class PerfContracts(unittest.TestCase):
         self.assertLess(fast.index("GXKToolbarNativeSpaceClear"), fast.index("if (CGRectEqualToRect(band, gToolbarBand)"))
         self.assertIn("stack.hidden = composing || !clear;", update)
 
+    def test_select_all_snapshot_is_released_when_the_session_ends(self):
+        """"全选" 记下的是整篇正文；不剪切就一直被强引用，等于常驻一个 Jetsam 大对象。"""
+        disappear = function_body(self.source, "static void gkx_viewWillDisappear(id self, SEL _cmd, BOOL animated)")
+        self.assertIn("gToolbarSelectAllText = nil;", disappear)
+        self.assertIn("gToolbarSelectAllAt = 0;", disappear)
+
+    def test_cut_drops_the_snapshot_once_the_reuse_window_has_passed(self):
+        """窗口过了这份文本就没用了，不能等下一次全选才覆盖掉。"""
+        cut = function_body(self.source, "- (void)onCut:(UIButton *)sender {")
+        self.assertIn("since < 0.0 || since > GXK_SELECT_ALL_WINDOW", cut)
+        expire = cut[cut.index("since < 0.0 || since > GXK_SELECT_ALL_WINDOW"):]
+        self.assertIn("gToolbarSelectAllText = nil;", expire)
+        self.assertIn("remembered = nil;", expire)
+
     def test_geometry_only_invalidates_layout_when_center_moves(self):
         """中心没变就不要 setNeedsLayout：五个按钮每拍各失效一次会白排整棵子树。"""
         geometry = function_body(self.source, "static BOOL GXKSyncToolbarGeometry(")
