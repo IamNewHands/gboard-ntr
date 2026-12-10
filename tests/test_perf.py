@@ -213,11 +213,37 @@ class PerfContracts(unittest.TestCase):
         discover = registry[registry.index("if (rebuild) {"):registry.index("gToolbarObstacleComplete = YES;")]
         self.assertNotRegex(discover, r"view\.(?:hidden|isHidden|alpha)")
         self.assertIn("[view isDescendantOfView:root]", registry)
-        for signature in ("static void gkx_textDidChange(", "static void gkx_viewDidLayoutSubviews(",
-                          "static void gkx_viewWillAppear("):
+        # 代次只由「谁挡着 band」真的变了的事件推进；布局回调一帧几十次，不是内容信号。
+        for signature in ("static void gkx_textDidChange(", "static void gkx_viewWillAppear("):
             self.assertIn("gToolbarContentEpoch++;", function_body(self.source, signature))
+        layout = function_body(self.source, "static void gkx_viewDidLayoutSubviews(")
+        self.assertNotIn("gToolbarContentEpoch++", layout)
         detach = function_body(self.source, "static void GXKDetachToolbar(void) {")
         self.assertIn("gToolbarObstacleComplete = NO;", detach)
+
+    def test_content_epoch_is_owned_by_structure_not_geometry(self):
+        """布局回调每帧几十次：拿它当内容信号等于每帧重建 800 节点遮挡表。"""
+        layout = function_body(self.source, "static void gkx_viewDidLayoutSubviews(")
+        self.assertNotIn("gToolbarContentEpoch++", layout)
+        # 真正改变「谁挡着 band」的是视图增删：只在当前键盘根视图子树里生效。
+        for signature in ("static void gxk_view_didAddSubview(id self, SEL _cmd, UIView *subview)",
+                          "static void gxk_view_willRemoveSubview(id self, SEL _cmd, UIView *subview)"):
+            body = function_body(self.source, signature)
+            self.assertIn("GXKToolbarStructureRelevant((UIView *)self)", body)
+            self.assertIn("gToolbarContentEpoch++;", body)
+        # 判据必须覆盖整棵键盘子树：漏登记的新遮挡物会把 band 算宽，压到原生内容上。
+        relevant = function_body(self.source, "static BOOL GXKToolbarStructureRelevant(UIView *parent) {")
+        self.assertIn("[parent isDescendantOfView:vc.view]", relevant)
+        install = function_body(self.source, "static void GXKInstallToolbarStructureHooks(void) {")
+        # 复用既有安装器：签名校验与逐键显示共用一套，不手写类型编码字符串。
+        for required in ("GXKInstallKeyDisplayMethod([UIView class], @selector(didAddSubview:)",
+                         "GXKInstallKeyDisplayMethod([UIView class], @selector(willRemoveSubview:)",
+                         "gToolbarStructureHooksInstalled = add && remove;"):
+            self.assertIn(required, install)
+        self.assertIn("GXKInstallToolbarStructureHooks();", self.source)
+        # 复用路径仍逐次复核登记过的视图没被换掉：代次不再每帧前进，这条就是兜底。
+        registry = function_body(self.visibility, "static BOOL GXKToolbarPrepareNativeObstacles(")
+        self.assertIn("if (![view isDescendantOfView:root]) { rebuild = YES; break; }", registry)
 
     def test_keyboard_owner_registry_shares_complete_discovery_without_hidden_pruning(self):
         registry = function_body(self.visibility, "static BOOL GXKToolbarPrepareNativeObstacles(")

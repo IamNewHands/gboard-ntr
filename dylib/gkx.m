@@ -1424,6 +1424,48 @@ static void GXKFlashTitle(UIButton *button, NSString *text) {
 #import "toolbar_layout.h"
 #import "toolbar_visibility.h"
 
+// 遮挡表只在「谁挡着 band」真的变了时重建。几何回调不是这个信号：布局每帧都会来几十次，
+// 而视图增删、键盘体换页、文本变化才是内容真的换了一批。这里挂两条最窄的结构信号，
+// 只在增删发生在当前键盘根视图子树里时才让代次前进；别的进程/别的视图一律不碰。
+static void (*gOrigViewDidAddSubview)(id, SEL, UIView *);
+static void (*gOrigViewWillRemoveSubview)(id, SEL, UIView *);
+static BOOL gToolbarStructureHooksInstalled;
+
+// 判据必须覆盖整棵键盘子树：新插入的标签、候选格、图标都可能挡住 band，而它们还没进
+// 登记表——漏掉任何一个，band 右边界就会算宽，工具条压到原生内容上。
+// 反过来，这条判据只在真的增删时成立；纯几何布局不再推进代次，那才是每帧几十次的那类事件。
+static BOOL GXKToolbarStructureRelevant(UIView *parent) {
+    UIViewController *vc = gCurrentVC;
+    if (!parent || !vc || !vc.isViewLoaded) return NO;
+    return [parent isDescendantOfView:vc.view];
+}
+
+static void gxk_view_didAddSubview(id self, SEL _cmd, UIView *subview) {
+    if (gOrigViewDidAddSubview) gOrigViewDidAddSubview(self, _cmd, subview);
+    // 新加入的键盘体或顶层容器可能当场挡住 band，而它还没进过登记表：必须重建。
+    if (GXKToolbarStructureRelevant((UIView *)self)) gToolbarContentEpoch++;
+}
+
+static void gxk_view_willRemoveSubview(id self, SEL _cmd, UIView *subview) {
+    // 撤走的视图由登记表复用前的 isDescendantOfView 复核兜住；这里仍让代次前进，
+    // 因为同一趟测量里既有撤销也有插入，缺一半会让「这一帧到底算不算变了」说不清。
+    if (GXKToolbarStructureRelevant((UIView *)self)) gToolbarContentEpoch++;
+    if (gOrigViewWillRemoveSubview) gOrigViewWillRemoveSubview(self, _cmd, subview);
+}
+
+static void GXKInstallToolbarStructureHooks(void) {
+    if (gToolbarStructureHooksInstalled) return;
+    // 复用逐键显示那套安装器：它已经校验过「void 返回 + 恰好一个对象参数」，
+    // 签名对不上就整组不挂——宁可每帧重建，也不拿错签名去调 IMP。
+    BOOL add = GXKInstallKeyDisplayMethod([UIView class], @selector(didAddSubview:),
+                                          (IMP)gxk_view_didAddSubview,
+                                          (void **)&gOrigViewDidAddSubview, 3);
+    BOOL remove = GXKInstallKeyDisplayMethod([UIView class], @selector(willRemoveSubview:),
+                                             (IMP)gxk_view_willRemoveSubview,
+                                             (void **)&gOrigViewWillRemoveSubview, 3);
+    gToolbarStructureHooksInstalled = add && remove;
+}
+
 // Identified native key owns font; a verified current icon owns neutral theme tint.
 static UIColor *GXKToolbarTextStyle(UIView *body, UIFont **outFont) {
     UIView *root = gCurrentVC.isViewLoaded ? gCurrentVC.view : nil;
@@ -1878,9 +1920,10 @@ static void gkx_viewDidLayoutSubviews(id self, SEL _cmd) {
     if ((UIViewController *)self != gCurrentVC) return;
     // 换页必然触发布局：符号页判定的缓存此刻失效，下一次询问重新扫描。
     GXKSymbolInvalidatePageCache();
-    gToolbarContentEpoch++;
     // 布局回调一帧内可能来几十次（任何 setNeedsLayout 都会触发）：
     // 合并成一次异步刷新，只保留最后一次，避免同一帧反复全量重算。
+    // 注意这里不推进遮挡表代次：谁挡着 band 只随文本变化、会话切换与视图增删改变，
+    // 那三件事各有更窄的信号（gkx_textDidChange / gkx_viewWillAppear / 结构钩子）。
     // 布局变了，键实例可能整批重建：定位缓存全部作废，下一次从头认当前布局。
     GXKBumpKeyCacheEpoch();
     GXKUpdateActionKey((UIViewController *)self); // Completed native layout, before asynchronous discovery.
@@ -1919,6 +1962,7 @@ static void gkx_viewWillAppear(id self, SEL _cmd, BOOL animated) {
     GXKInstallMainAppHooks(); // 主 App 侧入口（键盘进程里类不存在，自然跳过）。
     GXKSymbolInstallHooks(); // 符号页双击/停留：构造函数时类若未加载，这里补挂。
     GXKInstallIconWriteGuard(); // 笑脸键写入守卫：同上，类晚加载时补挂。
+    GXKInstallToolbarStructureHooks(); // 遮挡表代次：只有真的增删视图才前进。
 
     // 部署外部万象词库
     GXKEnsureUserDictionaryDeployed();
@@ -3879,6 +3923,9 @@ static void gkx_init(void) {
 
     // 九键显示：当前键的原生前景写入与同步文字挂载，共享逐键身份判据。
     GXKInstallIconWriteGuard();
+
+    // 遮挡表代次：只有当前键盘子树里真的增删了视图才前进，几何回调不再推进。
+    GXKInstallToolbarStructureHooks();
 
     // 只掐无意义上报；翻译/YouTube/天气不受影响。
     GXKApplyTelemetryBlockIfNeeded();

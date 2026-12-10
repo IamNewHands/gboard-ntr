@@ -5,6 +5,8 @@ static __weak UIView *gToolbarObstacleRoot;
 static __weak UIView *gToolbarObstacleLogo;
 static NSHashTable<UIView *> *gToolbarObstacles;
 static NSHashTable<UIView *> *gToolbarKeyboardBodies;
+// 只在「谁挡着 band」真的变了时前进：文本变化、会话切换、视图增删。
+// 纯几何布局回调不动它——那是每帧几十次的事件，拿它当内容信号等于每帧重建遮挡表。
 static NSUInteger gToolbarContentEpoch;
 static NSUInteger gToolbarObstacleEpoch;
 static BOOL gToolbarObstacleComplete;

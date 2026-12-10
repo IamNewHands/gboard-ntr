@@ -1,5 +1,44 @@
 # 最新续跑状态
 
+## 2026-12-10：1.2 已就绪——遮挡表不再每帧重建
+
+### 本次改了什么
+
+`10-intent.md` 第 11 条（清单里最贵的一条）已修，代码 + 契约测试 + 发布正文都在工作区：
+
+```
+M .github/workflows/build-dylib.yml   RELEASE_VERSION 1.1→1.2，BASE_VERSION 1.0→1.1
+M dylib/gkx.m                         删掉布局回调里的 gToolbarContentEpoch++；
+                                      新增 didAddSubview/willRemoveSubview 结构钩子
+M dylib/toolbar_visibility.h          代次语义注释（重建条件不变）
+M tests/test_perf.py                  新增 test_content_epoch_is_owned_by_structure_not_geometry，
+                                      原 epoch 契约改成「布局回调不得推进」
+?? docs/.../release-body-1.2.md       1.2 发布正文（体积/SHA 由 --refresh-sha 回填）
+```
+
+本地 `python -B -m unittest discover -s tests`：**232 项 OK**。
+
+### 为什么这么改（判据）
+
+登记表只回答「哪些视图可能挡着 band」，可见性与遮挡判定每次现读活视图，所以内容变化不需要重建；
+只有「新增了没登记过的遮挡物」和「登记过的对象离开这棵树」需要。前者由 `didAddSubview:` 覆盖，
+后者由复用前的 `isDescendantOfView:root` 复核兜住。
+
+钩子挂在 `UIView` 上，但每次只做一次祖先判定，`gCurrentVC` 为空时立刻返回；
+安装复用 `GXKInstallKeyDisplayMethod` 的签名校验，不符就整组不挂，退回每帧重建。
+
+### 还没验证的
+
+**没有真机、没有编译**。本机无 clang，这段代码只经过源码契约测试，没经过 clang 编译，
+也没在真机上跑过。CI 的 build job 会是第一次真正编译它——所以这次推送后要先看 build 绿，
+再决定要不要发 1.2。
+
+### 下一步
+
+1. 推送，等 CI build job 编译通过（这一步才是真正的语法/ABI 验证）。
+2. build 绿了再看 publish 是否出 `v1.2`；出包后装真机确认工具条仍在、不压原生内容。
+3. 真机确认前不要把这个版本当成"已验证"。
+
 ## 2026-12-10：性能静态分析完成，代码待修
 
 ### 当前位置

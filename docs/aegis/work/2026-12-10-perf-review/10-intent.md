@@ -219,7 +219,7 @@ for (UIView *key in gActionDisplayKeys.allObjects) GXKReconcileActionDisplay(key
 | 8. 可见性提前筛 | **不做（已被定位缓存覆盖）** | `gkx.m:619-622` |
 | 9. 合并五套扫描 | **先 profiling** | 五套各有独立快路径，重叠程度未知 |
 | 10. 轮询参数再收 | **先诊断** | 布局与文本回调都已 seq 合并 |
-| 11. 遮挡表每帧重建（**原文漏掉**） | **P0，下一个该改的** | 见下节 |
+| 11. 遮挡表每帧重建（**原文漏掉**） | **已修（1.2）** | 见下节；布局回调不再推进代次 |
 
 ### 11. `gToolbarContentEpoch` 每次布局回调都自增（原文漏掉的最贵一处）
 
@@ -229,7 +229,20 @@ for (UIView *key in gActionDisplayKeys.allObjects) GXKReconcileActionDisplay(key
 
 这和上面 10 条不是一个量级：那 10 条省的是微秒，这条省的是每帧一次 800 节点遍历。**它比本清单里任何一条都贵**，而且改法明确：只有真正改变「谁挡着 band」的事件（键盘体出现/消失、视图增删、工具栏自己注册）才该动 epoch，纯几何回调不该动。
 
-**状态**：尚未改动。改之前要先确认 `gToolbarObstacleEpoch` 与 `gToolbarContentEpoch` 各自被谁写，别把「内容真的变了」的路径一起掐掉。
+**改法（已落地）**：把 `gToolbarContentEpoch` 的写入者收窄成「真的改变了谁挡着 band」的三类事件——
+
+- `gkx_textDidChange`：候选与组字内容换了一批（原有）；
+- `gkx_viewWillAppear`：换会话、换键盘实例（原有）；
+- `GXKToolbarOwnViewRegister`：自家浮层开始/停止参与（原有）；
+- 新增 `gxk_view_didAddSubview` / `gxk_view_willRemoveSubview`（`gkx.m:1449-1460`）：键盘子树里增删视图。判据 `GXKToolbarStructureRelevant` 只要求父视图在当前 `gCurrentVC.view` 子树内，主 App 与别的键盘进程一律不碰。
+
+`gkx_viewDidLayoutSubviews` 里的 `gToolbarContentEpoch++` 删除（`gkx.m:1916` 起）。
+
+**为什么删得掉**：登记表只回答「哪些视图可能挡着 band」，可见性与遮挡判定本来就每次现读活视图（`GXKToolbarContentRect`）。因此内容变化（换字、换图、候选数变化）不需要重建登记表；只有**新增了还没登记过的遮挡物**或**登记过的对象离开这棵树**才需要。前者由 `didAddSubview:` 覆盖，后者由复用前的 `isDescendantOfView:root` 复核兜住（`toolbar_visibility.h:105-113`）。
+
+**没有引入的副作用**：钩子挂在 `UIView` 上，但每次调用只做一次祖先判定，且 `gCurrentVC` 为空时立刻返回；`GXKInstallKeyDisplayMethod` 复用既有签名校验（void 返回 + 恰好一个对象参数），签名不符时整组不挂，退回原来的每帧重建。
+
+**契约**：`tests/test_perf.py::test_content_epoch_is_owned_by_structure_not_geometry` 锁定「布局回调不得推进代次」「两个结构钩子必须存在且走同一判据」「复用路径仍逐次复核」。
 | 不做 | 4. 词库再压缩 | — | — | 会伤输入质量 |
 
 **改法约束**：一次只改一条，装真机确认无回归再改下一条。热路径改动（P2）必须先有真机 profiling 基线，否则改完无法判断是变快还是变慢。
