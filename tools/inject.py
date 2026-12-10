@@ -381,9 +381,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument(
         "--app-group",
-        required=True,
         help="把 Gboard 的 app group 改写成这个（描述文件授权的那个，例如 group.zunbengege.top）。"
-             "必填：漏掉会导致真机启动闪退且键盘锁在 26 键。",
+             "省略时保留原包里的 group 名不动：libgkx.dylib 会在运行时从本进程签名读出实际授权的"
+             "group 并重定向，因此别人用自己的证书重签也能直接跑。"
+             "只有在你明确想让包内字符串就等于某个固定 group 时才需要传。",
     )
     ap.add_argument("--dict", help="预置 Mozc user_dictionary.db 词库文件")
     ap.add_argument("--keep", help="保留解包目录（调试用）")
@@ -396,8 +397,9 @@ def main():
         raise SystemExit("IPA 不存在: %s" % args.ipa)
     if args.dict and not os.path.isfile(args.dict):
         raise SystemExit("词库不存在: %s" % args.dict)
-    if not args.app_group.startswith("group.") or "\0" in args.app_group:
-        raise SystemExit("--app-group 必须是 group. 开头的合法标识符: %r" % args.app_group)
+    if args.app_group is not None:
+        if not args.app_group.startswith("group.") or "\0" in args.app_group:
+            raise SystemExit("--app-group 必须是 group. 开头的合法标识符: %r" % args.app_group)
     if os.path.lexists(args.out):
         raise SystemExit("输出已存在，请指定新的 --out 文件名")
     if args.keep:
@@ -471,14 +473,16 @@ def main():
     removed = strip_signatures(workdir)
     print("      删除 %d 个签名目录" % len(removed))
 
-    # 必做步骤：不改写的话 Gboard 拿不到 app group 容器，
-    # 真机表现为打开应用即闪退、键盘锁在 26 键无法切九键。
-    print("[3.5/5] 改写 app group -> %s" % args.app_group)
-    changed = patch_app_groups(payload, args.app_group)
-    if not changed:
-        raise SystemExit("没有匹配到任何 app group 字符串，拒绝产出误导性安装包")
-    for rel, hits in changed:
-        print("      %s (%d 处)" % (rel, hits))
+    # 显式给了 --app-group 才改写；省略时保留原包字符串，由 dylib 运行时重定向到签名授权的 group。
+    if args.app_group is None:
+        print("[3.5/5] 保留原包 app group 字符串（运行时由 libgkx 解析签名授权的 group）")
+    else:
+        print("[3.5/5] 改写 app group -> %s" % args.app_group)
+        changed = patch_app_groups(payload, args.app_group)
+        if not changed:
+            raise SystemExit("没有匹配到任何 app group 字符串，拒绝产出误导性安装包")
+        for rel, hits in changed:
+            print("      %s (%d 处)" % (rel, hits))
 
     print("[4/5] 重新打包")
     out = repack(workdir, args.out, archive_metadata)

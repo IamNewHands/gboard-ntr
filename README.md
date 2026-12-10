@@ -81,16 +81,18 @@ gboard-ntr/
 # 1. 转换词库（可选）
 python tools/dict_converter.py --dir "%APPDATA%\Rime\dicts" -o "dist/user_dictionary.db" --max 60000
 
-# 2. 注入打包
+# 2. 注入打包（--app-group 可省略）
 python tools/inject.py --ipa "../ipa/Gboard_2.3.19.ipa" --dylib "dist/libgkx.dylib" `
-  --dict "dist/user_dictionary.db" --app-group "group.zunbengege.top" `
+  --dict "dist/user_dictionary.db" `
   --out "dist/gboard-ntr-1.0-unsigned.ipa"
 
 # 3. 发布
 python tools/publish_release.py --asset dist/gboard-ntr-1.0-unsigned.ipa --refresh-sha
 ```
 
-`--app-group` 必填，漏掉会闪退且键盘锁在 26 键。换用你自己的描述文件时，`dylib/gkx.m` 顶部的 `GXKGroup`、`inject.py` 默认值与 `--app-group` 三处必须一致。
+**App Group 由 dylib 在运行时解析，不需要为每个签名者重新打包。** `libgkx.dylib` 启动时从本进程签名读 `com.apple.security.application-groups`，挑出第一个容器真的能解析的 group，然后把所有 `group.*` 查询（含 Gboard 原生代码里写死的字符串）重定向过去。所以同一份未签名 IPA，用任何人的证书重签都能用。
+
+`--app-group` 现在是可选的：**省略时保留原包字符串不动**，交给运行时解析。只有当你确实想把包内字符串钉死成某个固定 group 时才传它（此时 `inject.py` 会原地改写原生 Mach-O 字符串）。
 
 固定下载地址：
 ```
@@ -101,9 +103,11 @@ https://github.com/IamNewHands/gboard-ntr/releases/latest/download/gboard-ntr-1.
 
 ## 📱 安装
 
-1. 用 **LCSign** / SideStore / TrollStore 等工具自签安装。
+1. 用 **LCSign** / SideStore / TrollStore 等工具自签安装。用自己的证书重签即可，无需改包。
 2. 到「设置 → 通用 → 键盘 → 键盘 → Gboard」打开**允许完全访问**（词库与配置依赖 App Group）。
 3. 覆盖安装后若未生效，删除键盘重新添加，或重启宿主 App。
+
+> 签名工具需要给这个包授权**至少一个** App Group（免费 Apple ID 也支持 App Groups 能力）。一个 group 都没授权时，dylib 只能退回包内默认值 `group.zunbengege.top`，那条路径在证书自签下仍会失败——TrollStore 不受此限。
 
 ---
 
@@ -111,5 +115,5 @@ https://github.com/IamNewHands/gboard-ntr/releases/latest/download/gboard-ntr-1.
 
 * 本项目**不包含**任何 Google 官方二进制或 IPA，仓库里只有注入源码、词库转换脚本与文档。使用前需自行取得正版 **Gboard 2.3.19** IPA。
 * 注入改造后的包**仅限个人设备自签测试**，不得分发、不得商用。Gboard 与 Mozc 的著作权归 Google 所有。
-* 自签描述文件、证书与 App Group 需自行准备；仓库里的 `group.zunbengege.top` 只是示例值。
+* 自签描述文件与证书需自行准备；仓库里的 `group.zunbengege.top` 只是兜底示例值，实际生效的 group 取自你的签名。
 * 改造涉及未签名的二进制注入，升级系统或更换签名工具后行为可能变化，风险自负。

@@ -79,16 +79,18 @@ gboard-ntr/
 # 1. Convert the dictionary (optional)
 python tools/dict_converter.py --dir "%APPDATA%\Rime\dicts" -o "dist/user_dictionary.db" --max 60000
 
-# 2. Inject and repack
+# 2. Inject and repack (--app-group is optional)
 python tools/inject.py --ipa "../ipa/Gboard_2.3.19.ipa" --dylib "dist/libgkx.dylib" `
-  --dict "dist/user_dictionary.db" --app-group "group.zunbengege.top" `
+  --dict "dist/user_dictionary.db" `
   --out "dist/gboard-ntr-1.0-unsigned.ipa"
 
 # 3. Publish
 python tools/publish_release.py --asset dist/gboard-ntr-1.0-unsigned.ipa --refresh-sha
 ```
 
-`--app-group` is mandatory; without it the app crashes on launch and the keyboard stays on 26 keys. When using your own provisioning profile, `GXKGroup` in `dylib/gkx.m`, the default in `inject.py` and this flag must all match.
+**The App Group is resolved at runtime, so you do not re-package per signer.** On launch `libgkx.dylib` reads `com.apple.security.application-groups` from its own code signature, picks the first group whose container actually resolves, and redirects every `group.*` lookup there — including the strings hard-coded in Gboard's own binary. The same unsigned IPA therefore works when re-signed with anyone's certificate.
+
+`--app-group` is now optional: **omit it to leave the packaged strings untouched** and let runtime resolution handle it. Pass it only when you deliberately want to pin the in-package string to one fixed group (then `inject.py` rewrites the native Mach-O strings in place).
 
 Fixed download URL:
 ```
@@ -99,9 +101,11 @@ https://github.com/IamNewHands/gboard-ntr/releases/latest/download/gboard-ntr-1.
 
 ## Install
 
-1. Self-sign with **LCSign**, SideStore, TrollStore or similar and install.
+1. Self-sign with **LCSign**, SideStore, TrollStore or similar and install. Your own certificate is enough — no repackaging needed.
 2. Enable **Allow Full Access** in Settings → General → Keyboard → Keyboards → Gboard (the dictionary and configuration depend on the App Group).
 3. If nothing changed after an overwrite install, remove the keyboard and add it again, or restart the host app.
+
+> The signer must entitle the app with **at least one** App Group (free Apple IDs support the App Groups capability). With no group at all, the dylib can only fall back to the packaged default `group.zunbengege.top`, which still fails under certificate signing — TrollStore is exempt.
 
 ---
 
@@ -109,5 +113,5 @@ https://github.com/IamNewHands/gboard-ntr/releases/latest/download/gboard-ntr-1.
 
 * This repository contains **no** Google binary and no IPA — only injection source, dictionary tooling and documentation. You must obtain a genuine **Gboard 2.3.19** IPA yourself.
 * Patched builds are for **personal, self-signed testing only**. Do not redistribute or use commercially. Gboard and Mozc remain the property of Google.
-* Provisioning profiles, certificates and App Groups are your responsibility; `group.zunbengege.top` is a placeholder.
+* Provisioning profiles and certificates are your responsibility; `group.zunbengege.top` is only the fallback placeholder — the effective group comes from your signature.
 * The patch performs unsigned binary injection; behaviour may change after a system or signing-tool update. Use at your own risk.

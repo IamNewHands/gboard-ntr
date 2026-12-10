@@ -12,15 +12,164 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <dlfcn.h>
 #import <string.h>
 #import <math.h>
 
 #define GXK_LOG(fmt, ...) NSLog(@"[GXK] " fmt, ##__VA_ARGS__)
 #define GXK_ACTION_TAG 0x47584B41  // 'GXKA'
 
-static NSString *const GXKGroup = @"group.zunbengege.top";
+// 编译期兜底值：inject.py 会把 Gboard 原生代码里写死的 group.com.google.* 改写成它。
+// 它只是「默认值」，不再是权威值——真正的 group 由 GXKResolvedAppGroup() 在运行时从
+// 本进程的签名里取。原因见下面「App Group 运行时解析」一段。
+static NSString *const GXKBundledAppGroup = @"group.zunbengege.top";
+
+#pragma mark - App Group 运行时解析与重定向
+
+// 为什么不能信任编译期常量：
+//   App Group 字符串在 iOS 上按 team 唯一分配，别人的描述文件不会授权 group.zunbengege.top。
+//   签名工具只改 entitlements，改不动 Mach-O 里那 8 处已注入的原生字符串，于是
+//   -[NSFileManager containerURLForSecurityApplicationGroupIdentifier:] 返回 nil，
+//   Gboard 原生代码随后抛异常，启动即闪退、键盘锁 26 键。
+// 所以：运行时从自己的签名读 com.apple.security.application-groups，取第一个真的能解析出
+// 容器的 group；读不到才退回 GXKBundledAppGroup（TrollStore / 已按该 group 授权的包走这条）。
+
+// Security.framework 用 dlsym 取符号，不写进 CI 的 -framework 列表，
+// 也不影响 tests/native 夹具的工程配置。
+typedef CFTypeRef (*GXKSecTaskCreateFromSelfFn)(CFAllocatorRef);
+typedef CFTypeRef (*GXKSecTaskCopyValueForEntitlementFn)(CFTypeRef, CFStringRef, CFErrorRef *);
+
+static NSArray<NSString *> *GXKEntitledAppGroups(void) {
+    // Security.framework 通常已随 Foundation 进入全局符号表；取不到再按路径 dlopen。
+    GXKSecTaskCreateFromSelfFn createTask =
+        (GXKSecTaskCreateFromSelfFn)dlsym(RTLD_DEFAULT, "SecTaskCreateFromSelf");
+    GXKSecTaskCopyValueForEntitlementFn copyValue =
+        (GXKSecTaskCopyValueForEntitlementFn)dlsym(RTLD_DEFAULT, "SecTaskCopyValueForEntitlement");
+    if (!createTask || !copyValue) {
+        void *handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+        if (handle) {
+            if (!createTask) createTask = (GXKSecTaskCreateFromSelfFn)dlsym(handle, "SecTaskCreateFromSelf");
+            if (!copyValue) {
+                copyValue = (GXKSecTaskCopyValueForEntitlementFn)dlsym(handle,
+                                                                       "SecTaskCopyValueForEntitlement");
+            }
+        }
+    }
+    if (!createTask || !copyValue) return @[];
+    CFTypeRef task = createTask(kCFAllocatorDefault);
+    if (!task) return @[];
+    CFTypeRef value = copyValue(task, CFSTR("com.apple.security.application-groups"), NULL);
+    CFRelease(task);
+    if (!value) return @[];
+    NSArray<NSString *> *groups = @[];
+    if (CFGetTypeID(value) == CFArrayGetTypeID()) {
+        groups = [(__bridge NSArray *)value copy];
+    }
+    CFRelease(value);
+    return groups ?: @[];
+}
+
+// 容器查询的原实现。解析阶段必须走它，否则一旦装好重定向就会自己调自己。
+typedef NSURL *(*GXKContainerURLIMP)(id, SEL, NSString *);
+static GXKContainerURLIMP gOrigContainerURL;
+static NSString *gResolvedAppGroup;
+
+static void GXKInstallAppGroupRedirect(void);
+
+static NSURL *GXKContainerURLForGroup(NSString *group) {
+    if (!gOrigContainerURL || group.length == 0) return nil;
+    return gOrigContainerURL([NSFileManager defaultManager],
+                             @selector(containerURLForSecurityApplicationGroupIdentifier:), group);
+}
+
+static NSString *GXKResolvedAppGroup(void) {
+    static BOOL tried = NO;
+    if (tried) return gResolvedAppGroup;
+    // 先置位再装重定向：安装流程里若回头问 group，不会二次进入解析。
+    tried = YES;
+    // 若还没装重定向就先装：否则拿不到原实现，会把「探不到容器」误判成「没有可用 group」，
+    // 并把这个错误答案永久缓存下来。
+    GXKInstallAppGroupRedirect();
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    [candidates addObjectsFromArray:GXKEntitledAppGroups()];
+    [candidates addObject:GXKBundledAppGroup];
+    for (NSString *group in candidates) {
+        if (![group isKindOfClass:[NSString class]] || group.length == 0) continue;
+        if (GXKContainerURLForGroup(group)) {
+            gResolvedAppGroup = group;
+            break;
+        }
+    }
+    if (!gResolvedAppGroup) gResolvedAppGroup = GXKBundledAppGroup;
+    GXK_LOG(@"[*] App Group 解析结果: %@（签名授权: %@）",
+            gResolvedAppGroup, GXKEntitledAppGroups());
+    return gResolvedAppGroup;
+}
+
+// 所有 group 名统一收敛到解析结果：Gboard 原生代码写死的字符串也能被接住。
+// 只接管 group.* —— 普通 suite 名（NSUserDefaults 自己的域）原样放行，避免把别的域也
+// 拽进同一个容器。
+static NSString *GXKRedirectAppGroup(NSString *ident) {
+    if (![ident isKindOfClass:[NSString class]] || ident.length == 0) return ident;
+    if (![ident hasPrefix:@"group."]) return ident;
+    NSString *resolved = GXKResolvedAppGroup();
+    if ([ident isEqualToString:resolved]) return ident;
+    return resolved;
+}
+
+static NSURL *gxk_containerURL(id self, SEL _cmd, NSString *group) {
+    return gOrigContainerURL(self, _cmd, GXKRedirectAppGroup(group));
+}
+
+// init 家族返回 +1，原实现与替换实现都按 +1 声明，两侧约定一致，ARC 不会多留引用。
+typedef id (*GXKInitSuiteIMP)(id, SEL, NSString *) __attribute__((ns_returns_retained));
+static GXKInitSuiteIMP gOrigInitWithSuiteName;
+
+__attribute__((ns_returns_retained))
+static id gxk_initWithSuiteName(id self, SEL _cmd, NSString *suiteName) {
+    return gOrigInitWithSuiteName(self, _cmd, GXKRedirectAppGroup(suiteName));
+}
+
+static void (*gOrigAddSuiteNamed)(id, SEL, NSString *);
+static void gxk_addSuiteNamed(id self, SEL _cmd, NSString *suiteName) {
+    gOrigAddSuiteNamed(self, _cmd, GXKRedirectAppGroup(suiteName));
+}
+
+static void GXKInstallAppGroupRedirect(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    installed = YES;
+
+    Method mContainer = class_getInstanceMethod([NSFileManager class],
+                                                @selector(containerURLForSecurityApplicationGroupIdentifier:));
+    if (mContainer) {
+        gOrigContainerURL = (GXKContainerURLIMP)method_getImplementation(mContainer);
+        method_setImplementation(mContainer, (IMP)gxk_containerURL);
+    }
+
+    Method mSuite = class_getInstanceMethod([NSUserDefaults class], @selector(initWithSuiteName:));
+    if (mSuite) {
+        gOrigInitWithSuiteName = (GXKInitSuiteIMP)method_getImplementation(mSuite);
+        method_setImplementation(mSuite, (IMP)gxk_initWithSuiteName);
+    }
+
+    Method mAddSuite = class_getInstanceMethod([NSUserDefaults class], @selector(addSuiteNamed:));
+    if (mAddSuite) {
+        gOrigAddSuiteNamed = (void (*)(id, SEL, NSString *))method_getImplementation(mAddSuite);
+        method_setImplementation(mAddSuite, (IMP)gxk_addSuiteNamed);
+    }
+
+    // 解析结果可能还是 nil（本函数由解析流程反向调用时），只在已知时才打印。
+    if (gResolvedAppGroup) {
+        GXK_LOG(@"[*] App Group 重定向已启用 -> %@", gResolvedAppGroup);
+    }
+}
+
+#define GXKGroup GXKResolvedAppGroup()
+
 static NSString *const GXKEmojiKeyID = @"key_pos_9keys_emoji";
 // 齿轮键（切语言键）：九键左列第 3 格与 26 键右上角键，原包映射表里都是 softkey_globe，
 // 只有图标没有文字标签，所以整块换成「中/英」不会和任何原生文字打架。
@@ -3681,6 +3830,8 @@ static void GXKApplyTelemetryBlockIfNeeded(void) {
 __attribute__((constructor))
 #endif
 static void gkx_init(void) {
+    // 必须排在所有 App Group 读取之前：词库部署、常用语、标点配置、诊断开关都走 GXKGroup。
+    GXKInstallAppGroupRedirect();
     GXK_LOG(@"libgkx 初始化注入 (极简万象词库 + 九键重输换行版)...");
 
     Class vcClass = NSClassFromString(@"GKBUIInputViewController") ?: NSClassFromString(@"GKBInputViewControllerBase");

@@ -60,24 +60,26 @@ class InjectContracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inject.resolve_app_frameworks_dir("/tmp/Gboard.app", "/dummy/Gboard")
 
-    def test_app_group_flag_is_required(self):
-        """漏掉 --app-group 必须立刻报错：真机上漏掉会闪退且键盘锁 26 键。"""
+    def test_app_group_flag_is_optional_and_defaults_to_leaving_the_package_alone(self):
+        """省略 --app-group 不再是错误：dylib 会在运行时解析签名实际授权的 group。"""
         import contextlib
         import io
 
         with mock.patch.object(sys, "argv", ["inject.py", "--ipa", "a.ipa", "--dylib", "b.dylib", "--out", "c.ipa"]):
             with contextlib.redirect_stderr(io.StringIO()) as err:
-                with self.assertRaises(SystemExit) as ctx:
-                    inject.main()
-        self.assertNotEqual(ctx.exception.code, 0)
-        self.assertIn("--app-group", err.getvalue())
+                with mock.patch.object(inject, "unpack", side_effect=SystemExit("stubbed")):
+                    with self.assertRaises(SystemExit):
+                        inject.main()
+        self.assertNotIn("--app-group", err.getvalue())
 
-    def test_app_group_rewrite_is_unconditional(self):
-        """改写 app group 不能是可跳过的分支。"""
+    def test_app_group_rewrite_only_runs_when_explicitly_requested(self):
+        """给了 --app-group 才改写；没给就一个字节都不动。"""
         main = function_body(self.source, "def main():")
         self.assertIn("patch_app_groups(payload, args.app_group)", main)
-        self.assertNotIn("if args.app_group:", main)
-        # 没命中任何字符串时必须中止，而不是产出看起来正常的包。
+        self.assertIn("if args.app_group is None:", main)
+        self.assertLess(main.index("if args.app_group is None:"),
+                        main.index("patch_app_groups(payload, args.app_group)"))
+        # 显式改写时没命中任何字符串仍必须中止，而不是产出看起来正常的包。
         self.assertIn("拒绝产出误导性安装包", main)
 
     def test_app_group_format_is_validated_before_unpack(self):

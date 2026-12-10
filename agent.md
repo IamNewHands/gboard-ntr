@@ -53,9 +53,18 @@ gboard-ntr/
   `inject.py` 计算出新增一条 `LC_LOAD_DYLIB @rpath/libgkx.dylib` 所需的字节数，直接在 Padding 区域原地写入该命令，并更新 Header 的 `ncmds` 与 `sizeofcmds`。
   **由于没有移动后续任何 Section 数据，文件的所有 Section Offset / File Offset 完全保持原生有效，绝不破坏二进制完整性。**
 
-### 3.2 App Group 原地改写机制
+### 3.2 App Group 机制：注入期改写 + 运行期解析
 - **根因**：Gboard 官方二进制中强行绑定了 8 个 Google 官方 App Group（如 `group.com.google.keyboard`）。第三方自签描述文件无法获批该 Group 权限，系统在沙盒内返回 `nil` 路径，导致 Gboard 启动即抛异常闪退。
-- **解决**：`inject.py` 原地扫描 Mach-O 数据，将所有的 `group.com.google.xxx` 原地替换为自定义 Group（`group.zunbengege.top`），并用 `\0` 补齐截断对齐。
+- **第一层（注入期）**：`inject.py` 原地扫描 Mach-O 数据，把 `group.com.google.xxx` 替换成目标 Group，并用 `\0` 补齐截断对齐。目标 Group 由 `--app-group` 指定；**省略该参数时这一步整体跳过**，原生字符串保持原样。
+- **第二层（运行期，权威层）**：`libgkx.dylib` 在 `gkx_init()` 第一步调用 `GXKInstallAppGroupRedirect()`：
+  1. 用 `SecTaskCreateFromSelf` + `SecTaskCopyValueForEntitlement("com.apple.security.application-groups")` 读出**本进程签名实际授权**的 group 列表。Security.framework 用 `dlsym` 取符号，不新增链接参数。
+  2. 逐个试 `containerURLForSecurityApplicationGroupIdentifier:`（走保存下来的原实现，避免自递归），取第一个容器真的能解析的 group；都失败才退回编译期常量 `GXKBundledAppGroup`。
+  3. swizzle `NSFileManager -containerURLForSecurityApplicationGroupIdentifier:`、`NSUserDefaults -initWithSuiteName:`、`-addSuiteNamed:`，把所有 `group.*` 入参收敛到解析结果；非 `group.` 前缀的 suite 名原样放行。
+  4. 源码里所有 group 读取统一写成 `initWithSuiteName:GXKGroup`，`GXKGroup` 是 `#define GXKGroup GXKResolvedAppGroup()`。
+- **为什么必须是两层**：App Group 字符串按 team 唯一分配，别人的描述文件不会授权 `group.zunbengege.top`；签名工具只改 entitlements，改不动已注入的原生 Mach-O 字符串。只做注入期改写 → 每个签名者都得重新打包；只做运行期改写 → 原生代码那 8 处字符串无人接管。两层合起来，**同一份未签名 IPA 换任何人的证书重签都能用**。
+- **绝不能写死目标 group**：`group.3ea9199fd34d0f2d.1` 这类「某个人的 team 派生值」只对那个人有效，等于把问题推给下一个人。目标值只能从运行时签名里取。
+- **前置条件**：签名工具必须给包授权**至少一个** App Group（免费 Apple ID 支持该能力）。一个都没授权时只剩兜底路径，证书自签下仍会失败；TrollStore 不走 team 校验，不受此限。
+- **契约测试**：`tests/test_app_group.py`（13 项）锁住上面每一条；`tests/test_inject.py` 锁住「`--app-group` 省略时一个字节都不动」。
 
 ### 3.3 Frameworks 落点与 `@rpath` 路径机制
 - **关键细节**：Gboard 键盘扩展 `Gboard.appex/Gboard` 的 `LC_RPATH` 为 `@executable_path/../../Frameworks`。
@@ -137,6 +146,18 @@ gboard-ntr/
   4. **发布后必须读回校验三项**：`publishedAt` 是刚才的时间、资产 size 与 `dist/` 一致、正文 SHA-256 等于本包哈希。三项任一不符就是没发成。
   5. **正文里的 SHA-256 要跟着换。** 资产换了但正文还写旧哈希，等于告诉用户下载了一个校验不过的包。
 
+### 🚫 避坑 12：App Group 不许写死成某个人的 team 值
+
+* **历史教训（2026-12-10）**：上游 fork `antaiyu86-debug/gboard-ntr` 在自己重签后崩了，修法是把 `GXKGroup` 改成 `group.3ea9199fd34d0f2d.1`（他 team 派生值）并加运行时 swizzle。思路对了一半——swizzle 输入侧才能接住原生代码写死的字符串——但**目标值写死**，等于只给自己修好，下一个人拿他的包照样崩。
+* **根因**：App Group 按 team 唯一分配。`group.zunbengege.top` 属于仓库作者，别人的描述文件授权不了；签名工具只改 entitlements，改不动 `inject.py` 已注入的原生 Mach-O 字符串。
+* **开发准则**：
+  1. **目标 group 只能从运行时签名里取**（`SecTaskCopyValueForEntitlement`），不许出现任何「某人的 team 派生值」常量。编译期常量只能当兜底，且必须排在签名授权之后才轮到。
+  2. **只看 entitlement 名字不够**，必须用 `containerURLForSecurityApplicationGroupIdentifier:` 逐个试，取第一个容器真能解析的。名字拿到但容器为 `nil` 一样闪退。
+  3. **解析前先装 swizzle**，否则拿不到原实现，会把「探不到容器」误判成「没有可用 group」并永久缓存成错误答案。
+  4. **只接管 `group.*`**，普通 `NSUserDefaults` suite 名原样放行，避免把无关域拽进同一容器。
+  5. **`init` 家族返回 +1**：原实现指针与替换实现必须按同一约定声明（`__attribute__((ns_returns_retained))`），否则 ARC 会过释放。
+  6. **回归口径**：`tests/test_app_group.py` 断言上面每一条。改动这一段前先跑它，别靠推理。
+
 ---
 
 ## 5. 调试与出包操作速查
@@ -154,13 +175,14 @@ git push origin main
 gh run download <RUN_ID> -n libgkx -D dist/artifact
 Copy-Item dist/artifact/libgkx.dylib dist/libgkx.dylib -Force
 
-# 4. 一键注入打包未签名 IPA（--app-group 必填，漏掉脚本直接退出；--dict 漏掉词库不生效）
+# 4. 一键注入打包未签名 IPA（--app-group 可省略，省略时保留原包字符串、交给运行时解析；
+#    --dict 漏掉词库不生效）
 python tools/inject.py `
   --ipa "../ipa/Gboard_2.3.19.ipa" `
   --dylib "dist/libgkx.dylib" `
   --dict "dist/user_dictionary.db" `
-  --app-group "group.zunbengege.top" `
   --out "dist/gboard-ntr-1.0-unsigned.ipa"
+#    只有要把包内字符串钉死成某个固定 group 时才加 --app-group "group.xxx"。
 #    若 dist 目录 ACL 拒绝创建临时目录（WinError 5），加 --keep 指向仓库外目录：
 #    --keep "<repo 外的临时目录>\gkx-pack-<tag>"，产物仍写 dist。
 
