@@ -27,6 +27,20 @@ M tests/test_perf.py                  新增 test_content_epoch_is_owned_by_stru
 钩子挂在 `UIView` 上，但每次只做一次祖先判定，`gCurrentVC` 为空时立刻返回；
 安装复用 `GXKInstallKeyDisplayMethod` 的签名校验，不符就整组不挂，退回每帧重建。
 
+### CI 与发布结果（已核验）
+
+run `48530289463`（`e4aeca1`）：build ✅ / publish ✅，用时约 7 分 50 秒。
+
+`v1.2` 已出包（published 2026-12-10T11:04:37Z），tag 指向 `e4aeca1`：
+
+| 检查 | 结果 |
+|---|---|
+| 新 tag 存在 | `refs/tags/v1.2` → `e4aeca1` ✅ |
+| 正文 SHA 与资产一致 | IPA `e55c0eba…` / dylib `a64d40fe…`，正文已回填同值 ✅ |
+| v1.1 未被动过 | IPA `faa874f1…` / dylib `f29da022…`，与发布前记录一致 ✅ |
+| 下载链接可用 | v1.2 IPA / v1.2 dylib / v1.1 IPA 均 HTTP 200 ✅ |
+| 回退路径 | v1.0、v1.1 两条 release 都还在，可直接重装 ✅ |
+
 ### 还没验证的
 
 **没有真机、没有编译**。本机无 clang，这段代码只经过源码契约测试，没经过 clang 编译，
