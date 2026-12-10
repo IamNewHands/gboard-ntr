@@ -28,7 +28,7 @@
 
 未签名 IPA，需自签（TrollStore / Sideloadly / AltStore / LCSign 均可）。装好后到 **设置 → 通用 → 键盘 → 键盘 → Gboard** 打开「允许完全访问」，词库与共享配置依赖 App Group 容器。
 
-- 文件：gboard-ntr-1.3-unsigned.ipa（体积待 CI 出包后回填）
+- 文件：gboard-ntr-1.3-unsigned.ipa（34.33 MB）
 - SHA-256：待 CI 出包后自动回填
 - 下载：https://github.com/IamNewHands/gboard-ntr/releases/download/v1.3/gboard-ntr-1.3-unsigned.ipa
 
@@ -36,7 +36,7 @@
 
 不想重下整包时，下载下面的 dylib 直接替换进已装好的包里再重签：
 
-- 文件：libgkx.dylib（体积待 CI 出包后回填）
+- 文件：libgkx.dylib（298.95 KB）
 - SHA-256：待 CI 出包后自动回填
 - 下载：https://github.com/IamNewHands/gboard-ntr/releases/download/v1.3/libgkx.dylib
 

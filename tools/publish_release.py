@@ -134,7 +134,9 @@ def refresh_body(tag, repo_args, assets):
                 continue
             if not line.split("：", 1)[1].startswith(name + "（"):
                 continue
-            new_line = re.sub(r"（[\d.]+ (?:MB|KB)）", "（%s）" % _human_size(size), line, count=1)
+            # 括号里可能是真数字（重发旧版本），也可能是模板留下的「体积待 CI 出包后回填」；
+            # 两种都要换成本次产物的真实体积，否则页面上会一直写着「待回填」。
+            new_line = re.sub(r"（[^）]*）", "（%s）" % _human_size(size), line, count=1)
             if new_line != line:
                 lines[i] = new_line
                 changed = True

@@ -87,6 +87,24 @@ class PublishContracts(unittest.TestCase):
         self.assertIn("（34.31 MB）", out)
         self.assertIn("（60.00 KB）", out)
 
+    def test_placeholder_size_text_is_replaced_not_skipped(self):
+        """正文模板留的是「（体积待 CI 出包后回填）」也要回填，不能因为不是数字就跳过。
+
+        v1.3 就是这样发出去的：SHA 回填了、体积停在占位符上，页面上写着「待回填」。
+        """
+        sample = ("- 文件：x.ipa（体积待 CI 出包后回填）\n"
+                  "- SHA-256：" + "a" * 64 + "\n"
+                  "- 文件：libgkx.dylib（体积待 CI 出包后回填）\n"
+                  "- SHA-256：" + "c" * 64 + "\n")
+        with mock.patch.object(publish_release, "gh",
+                               return_value='{"body": %s}' % json.dumps(sample)):
+            out = publish_release.refresh_body(
+                "v1.3", [],
+                [("x.ipa", 36001959, "b" * 64), ("libgkx.dylib", 306128, "d" * 64)])
+        self.assertIn("（34.33 MB）", out)
+        self.assertIn("（298.95 KB）", out)
+        self.assertNotIn("待回填", out)
+
     def test_asset_without_a_body_block_is_left_alone(self):
         """正文没写 dylib 那一块时不许凭空插入，也不许把它的哈希写进 IPA 那一块。"""
         sample = ("- 文件：x.ipa（34.31 MB）\n"
