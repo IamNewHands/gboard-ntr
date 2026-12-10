@@ -477,11 +477,22 @@ bAct=0.22/2.86  bLang=0.22/2.84  bTb=1.15/4.04  bSym=0.00/0.06  bPun=0.15/0.81
 全套 245 个 Python 测试通过（1.7 的 244 + 新增 1）。`RELEASE_VERSION` 1.7→1.8、
 `BASE_VERSION` 1.6→1.7，正文模板 `release-body-1.8.md` 就位。
 
+### 发布
+
+CI run 48583509291（`build` + `publish` 两个 job）全绿，v1.8 已发布（2026-12-10T15:51:57Z）：
+
+- `gboard-ntr-1.8-unsigned.ipa` 36,006,161 字节，sha256 `4a35490a72756553d650ad89848642a263423f3fb4e1e5c937c5570c735eda41`
+- `libgkx.dylib` 307,184 字节，sha256 `3bc86a4846dacde28ac16d03b27fb35c478bb54d711706cb7e0ffe9e39a5005d`
+
+dylib 比 1.7 大了 176 字节，与新增的证明函数和两个静态变量量级相符。
+
 ### 还没验证的
 
-- 本机无 clang，代码未经编译。
+- 本机无 clang，代码未经编译；编译期正确性由 CI 的 `build` job 兜住。
 - 预期 `bTb` 从 1.15 降到 0.3–0.5、`beat` 从 1.76 降到 1.0 附近，这是估算，取决于遮挡项
   数量，只有 1.8 真机日志能证实。
 - 若 `bTb` 没降，说明成本不在第二遍校验，而在 `GXKToolbarBand` 内部（`GXKToolbarGlyphRect`
   的 128 节点子树遍历或 `GXKToolbarContentRect` 的祖先链），下一轮往那里拆。
+- 行为回归要盯一条：工具条该让位时没让位。证明不成立时会落回完整校验，所以理论上不会；
+  但真机上若出现工具条压住候选词，先看 `bTb` 是否异常低。
 
