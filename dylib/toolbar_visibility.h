@@ -174,7 +174,10 @@ static BOOL GXKToolbarNativeRightBoundary(UIView *root, UIView *logo, CGRect str
 
 static BOOL GXKToolbarNativeSpaceClear(UIView *root, UIView *logo, CGRect band) {
     if (!root || !logo || !CGRectContainsRect(root.bounds, band)) return NO;
-    if (!GXKToolbarPrepareNativeObstacles(root, logo)) return NO;
+    GXK_PERF_BEGIN(gxkObst); // [DIAG-perf] 原生遮挡表：重建或复用
+    BOOL ready = GXKToolbarPrepareNativeObstacles(root, logo);
+    GXK_PERF_END(gxkObst, GXKPerfObstacles);
+    if (!ready) return NO;
     for (UIView *view in gToolbarObstacles) {
         if (GXKToolbarContentBlocks(view, root, band)) return NO;
     }

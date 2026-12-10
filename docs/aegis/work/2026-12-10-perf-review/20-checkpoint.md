@@ -1,7 +1,56 @@
 # 最新续跑状态
 
-## 2026-12-10：1.2 已就绪——遮挡表不再每帧重建
+## 2026-12-10：1.3 —— 屏上耗时埋点（只测不改）
 
+### 本次改了什么
+
+不加功能，只把「时间花在哪一步」变成可读数字。埋点复用原有诊断开关（主 App「设置 → 诊断日志」），
+关着时每个测点只多一次 0.5 秒缓存的布尔比较：不取时钟、不分配、不拼串。
+
+```
+M dylib/punct_diag.h          新增 [DIAG-perf]：8 桶均值/峰值累计 + 每秒一行 perf + 报告汇总
+M dylib/gkx.m                 桶枚举/宏（早于各头文件）；beat / poll / tbs / comp / lang / upd 六处测点
+M dylib/toolbar_visibility.h  obst 测点（GXKToolbarNativeSpaceClear 内）
+M dylib/punct_popup.h         punc 测点（GXKPunctPopupUpdate 内）
+M tests/test_diag.py          test_perf_timers_are_gated_and_cover_every_hot_path
+M .github/workflows/...       RELEASE_VERSION 1.2→1.3，BASE_VERSION 1.1→1.2
+M README.md / README.en.md / agent.md   版本示例 1.2→1.3
+?? docs/.../release-body-1.3.md          1.3 发布正文（体积/SHA 由 --refresh-sha 回填）
+```
+
+本地 `python -m unittest discover -s tests`：**233 项 OK**（原 232 + 新增 1）。
+
+### 八条热路径与桶名
+
+| 桶 | 覆盖 | 位置 |
+|---|---|---|
+| `beat` | 布局拍合并后的整块异步刷新（组字+动作键+齿轮+工具条+符号+标点） | gkx.m 布局回调的 dispatch_async 块 |
+| `poll` | 0.2 秒轮询一次回调（三件刷新） | gkx.m GXKBumpPolling 的 timer block |
+| `tbs` | G 图标行全树定位 | gkx.m GXKUpdateToolbar 内 GXKToolbarScan 调用 |
+| `obst` | 原生遮挡表准备（重建或复用） | toolbar_visibility.h GXKToolbarNativeSpaceClear |
+| `comp` | 组字全树扫描 | gkx.m GXKRefreshComposingState 的扫描分支 |
+| `lang` | 齿轮键全树定位 | gkx.m GXKUpdateLangKey 内 GXKFindLangKey 调用 |
+| `punc` | 标点键全树定位 | punct_popup.h GXKPunctPopupUpdate 内 GXKPunctFindKey 调用 |
+| `upd` | 单键刷新（原生 updateView + 两套覆盖层对位） | gkx.m gxk_key_updateView |
+
+`beat` 包含其余多数桶，读数字时要减去被包含的项，不能直接相加。
+
+### 怎么用
+
+1. 主 App 打开「诊断日志」，键盘左上角出现 `diag N` 小胶囊。
+2. 正常打字 30 秒以上，点胶囊展开看 `perf 1.0s beat=...` 逐行。
+3. 长按胶囊复制全文，粘贴回聊天——报告尾部有 `perf avg/max ms` 全局汇总（含次数）。
+
+### 还没验证的
+
+**本机无 clang，这段代码没编译过。** 只经过源码契约测试。CI 的 build job 是第一次真正编译。
+推送后先看 build 绿，再谈真机数字。
+
+### 下一步
+
+1. 推送，等 CI build 编译通过。
+2. 出包后装真机，按上面「怎么用」抓一份数字。
+3. 拿数字决定下一个优化点（候选：轮询窗口、五套全树扫描是否重叠、标题尺寸缓存）。
 ### 本次改了什么
 
 `10-intent.md` 第 11 条（清单里最贵的一条）已修，代码 + 契约测试 + 发布正文都在工作区：

@@ -11,7 +11,11 @@
 //      GXKPunctDiagLog 在展开参数之前就 return，键盘侧零成本、屏幕上完全看不见。
 //      开关值存 App Group（GXKDiagLogEnabled），主 App 写、键盘扩展读，跨进程立刻生效。
 //
-// 删除方式：删掉本文件，再 grep -n "DIAG-punct" dylib/ 去掉所有埋点即可，其余逻辑零改动。
+// [DIAG-perf] 同一份开关下的耗时埋点：8 条热路径各记均值/峰值，每秒一行 perf。
+//          关着时只多一次 0.5 秒缓存的布尔比较，不取时钟、不分配。
+//
+// 删除方式：删掉本文件，再 grep -n "DIAG-punct\|DIAG-perf\|GXK_PERF_" dylib/ 去掉所有埋点即可，
+//          其余逻辑零改动。
 #ifndef GXK_PUNCT_DIAG_H
 #define GXK_PUNCT_DIAG_H
 
@@ -61,6 +65,70 @@ static void GXKPunctDiagLog(NSString *fmt, ...) {
     NSTimeInterval ms = (CACurrentMediaTime() - gDiagT0) * 1000.0;
     [gDiagRing addObject:[NSString stringWithFormat:@"%7.0f %@", ms, body]];
     while (gDiagRing.count > GXK_DIAG_RING) [gDiagRing removeObjectAtIndex:0];
+}
+
+// ---- [DIAG-perf] 真机耗时 ----
+// 目的：回答「哪一步在真机上到底花了多少毫秒」。静态分析到这里就到头了——
+// 剩下的候选优化（轮询窗口、五套全树扫描是否重叠、标题尺寸缓存）都必须先有真机数字。
+//
+// 与 [DIAG-punct] 共用同一个开关（主 App「设置 → 诊断日志」）：关着时每个测点只多一次
+// 0.5 秒缓存的布尔比较，不取时钟、不分配、不拼串。输出进同一个环形缓冲，
+// HUD 展开直接看，长按复制粘贴回聊天。
+//
+// 只记 8 个桶的「均值 / 峰值」：每秒结算一行，不按次刷屏，300 行够看五分钟。
+#ifndef GXK_PERF_BUCKETS_DEFINED
+#define GXK_PERF_BUCKETS_DEFINED
+enum {
+    GXKPerfBeat = 0,    // 布局拍合并后的整块异步刷新
+    GXKPerfPoll,        // 0.2 秒轮询定时器的一次回调
+    GXKPerfToolbarScan, // GXKToolbarScan 全树
+    GXKPerfObstacles,   // 原生遮挡表准备（重建或复用）
+    GXKPerfComposing,   // 组字全树扫描
+    GXKPerfLang,        // 齿轮键全树定位
+    GXKPerfPunct,       // 标点键全树定位
+    GXKPerfUpdateView,  // 单个软键原生 updateView + 覆盖层对位
+    GXKPerfBuckets
+};
+#endif
+
+#define GXK_PERF_WINDOW 1.0
+static const char *gPerfNames[] = {"beat", "poll", "tbs", "obst", "comp", "lang", "punc", "upd"};
+static double gPerfMs[GXKPerfBuckets], gPerfMaxMs[GXKPerfBuckets];
+static double gPerfWinMs[GXKPerfBuckets], gPerfWinMax[GXKPerfBuckets];
+static NSUInteger gPerfHits[GXKPerfBuckets], gPerfWinHits[GXKPerfBuckets];
+static CFTimeInterval gPerfWindowAt;
+
+// 开关就是 [DIAG-punct] 那个：主 App「设置 → 诊断日志」，跨进程立刻生效。
+static BOOL GXKPunctDiagPerfOn(void) {
+    return GXKPunctDiagEnabled();
+}
+
+// 只累加，不做任何 I/O；每秒第一次越过窗口时结算成一行。
+static void GXKPunctDiagPerfAdd(NSInteger bucket, double ms) {
+    if (bucket < 0 || bucket >= GXKPerfBuckets || !(ms >= 0.0)) return;
+    gPerfMs[bucket] += ms;
+    if (ms > gPerfMaxMs[bucket]) gPerfMaxMs[bucket] = ms;
+    gPerfWinMs[bucket] += ms;
+    if (ms > gPerfWinMax[bucket]) gPerfWinMax[bucket] = ms;
+    gPerfHits[bucket]++;
+    gPerfWinHits[bucket]++;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (gPerfWindowAt <= 0.0) { gPerfWindowAt = now; return; }
+    CFTimeInterval span = now - gPerfWindowAt;
+    if (span < GXK_PERF_WINDOW) return;
+    NSMutableString *line = [NSMutableString stringWithFormat:@"perf %.1fs", span];
+    for (NSInteger i = 0; i < GXKPerfBuckets; i++) {
+        if (!gPerfWinHits[i]) continue;
+        [line appendFormat:@" %s=%.2f/%.2f", gPerfNames[i],
+         gPerfWinMs[i] / (double)gPerfWinHits[i], gPerfWinMax[i]];
+    }
+    GXKPunctDiagLog(@"%@", line);
+    for (NSInteger i = 0; i < GXKPerfBuckets; i++) {
+        gPerfWinMs[i] = 0.0;
+        gPerfWinMax[i] = 0.0;
+        gPerfWinHits[i] = 0;
+    }
+    gPerfWindowAt = now;
 }
 
 static NSString *GXKPunctDiagTail(NSUInteger n) {
@@ -185,9 +253,18 @@ static NSString *GXKPunctDiagReport(void) {
     [out appendFormat:@"counters fire=%lu pairOk=%lu pairTimeout=%lu pairOffPage=%lu pairGiveUp=%lu\n",
      (unsigned long)gDiagFire, (unsigned long)gDiagPairOk, (unsigned long)gDiagPairTimeout,
      (unsigned long)gDiagPairOffPage, (unsigned long)gDiagPairGiveUp];
+    [out appendString:@"perf avg/max ms"];
+    for (NSInteger i = 0; i < GXKPerfBuckets; i++) {
+        if (!gPerfHits[i]) continue;
+        [out appendFormat:@" %s=%.2f/%.2f n=%lu", gPerfNames[i],
+         gPerfMs[i] / (double)gPerfHits[i], gPerfMaxMs[i], (unsigned long)gPerfHits[i]];
+    }
+    [out appendString:@"\n"];
     [out appendString:@"legend: upd=layout beat find=key lookup att=gesture attach det=detach\n"
                        "lp=long-press state cmt=commit pair=pair completion retry\n"
-                       "lang=language decision gd=native repaint grabbed grce=grace expired\n"];
+                       "lang=language decision gd=native repaint grabbed grce=grace expired\n"
+                       "perf beat=layout beat poll=0.2s tick tbs=G-icon row scan obst=obstacle table\n"
+                       "comp=composing scan lang=gear-key scan punc=punct-key scan upd=one key updateView\n"];
     [out appendString:[gDiagRing componentsJoinedByString:@"\n"]];
     return out;
 }

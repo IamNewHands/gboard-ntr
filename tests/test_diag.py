@@ -137,6 +137,38 @@ class DiagSwitchTest(unittest.TestCase):
         self.assertLess(self.source.index("static void GXKPunctDiagLog(NSString *fmt, ...);"),
                         self.source.index('#import "action_key_display.h"'))
 
+    def test_perf_timers_are_gated_and_cover_every_hot_path(self) -> None:
+        """真机耗时埋点：关着零成本，开着覆盖每一条已知热路径。
+
+        关着时 GXK_PERF_BEGIN 只做一次 0.5 秒缓存的布尔比较，连时钟都不取；
+        开着时八个桶各自累计，每秒结算一行进同一个环形缓冲。
+        """
+        perf = function_body(self.diag, "static void GXKPunctDiagPerfAdd(")
+        # 累计阶段不许碰任何 I/O：拼串只在跨过窗口那一次发生。
+        self.assertLess(perf.index("gPerfMs[bucket] += ms;"), perf.index("GXKPunctDiagLog("))
+        self.assertIn("GXK_PERF_WINDOW", self.diag)
+        self.assertIn("gPerfWinHits", perf)
+
+        begin = self.source[self.source.index("#define GXK_PERF_BEGIN"):]
+        begin = begin[:begin.index("\n")]
+        self.assertIn("GXKPunctDiagPerfOn()", begin)
+        self.assertIn("CACurrentMediaTime()", begin)
+
+        # 每个热路径都得有测点，少一个就答不了「哪一步最贵」。
+        hot = (self.source + (DY / "toolbar_visibility.h").read_text(encoding="utf-8")
+               + (DY / "punct_popup.h").read_text(encoding="utf-8"))
+        for tag in ("gxkBeat", "gxkPoll", "gxkTbScan", "gxkObst", "gxkComp",
+                    "gxkLang", "gxkPunc", "gxkUpd"):
+            self.assertIn("GXK_PERF_BEGIN(" + tag + ")", hot)
+            self.assertIn("GXK_PERF_END(" + tag + ",", hot)
+        # 测点必须落在桶枚举覆盖的范围内。
+        for bucket in ("GXKPerfBeat", "GXKPerfPoll", "GXKPerfToolbarScan", "GXKPerfObstacles",
+                       "GXKPerfComposing", "GXKPerfLang", "GXKPerfPunct", "GXKPerfUpdateView"):
+            self.assertIn(bucket, self.source)
+        # 报告里要能读到均值/峰值，否则真机上没法判断绝对值。
+        report = function_body(self.diag, "static NSString *GXKPunctDiagReport(void) {")
+        self.assertIn("perf avg/max ms", report)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

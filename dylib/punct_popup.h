@@ -574,7 +574,9 @@ static void GXKPunctPopupUpdate(UIViewController *vc) {
         gDiagFast++; // [DIAG-punct] 快路径仍指向同一个键：手势应当仍在
         return;
     }
+    GXK_PERF_BEGIN(gxkPunc); // [DIAG-perf] 标点键全树定位
     UIView *found = GXKPunctFindKey(root);
+    GXK_PERF_END(gxkPunc, GXKPerfPunct);
     if (!found) {
         // [DIAG-punct] 只记状态变化，避免每帧刷屏。
         if (gPunctKey) GXKPunctDiagLog(@"det no-key (was %@ def=%@)",

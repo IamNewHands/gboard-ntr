@@ -187,6 +187,28 @@ static NSString *const GXKLangKeyID26 = @"key_pos_globe";
 // 不分配、不拼串，键盘侧零成本。
 static void GXKPunctDiagLog(NSString *fmt, ...);
 
+// [DIAG-perf] 真机耗时测点。桶定义与实现都在 punct_diag.h（本文件末尾才 import），
+// 这里先给出同样的编号与薄封装，好让更早的代码也能埋点。
+// 开关就是「设置 → 诊断日志」那一个：关着时 GXKPunctDiagPerfOn() 只是一次 0.5 秒缓存的
+// 布尔比较，连时钟都不取，键盘侧仍然零成本。
+#define GXK_PERF_BUCKETS_DEFINED 1
+enum {
+    GXKPerfBeat = 0,    // 布局拍合并后的整块异步刷新
+    GXKPerfPoll,        // 0.2 秒轮询定时器的一次回调
+    GXKPerfToolbarScan, // GXKToolbarScan 全树
+    GXKPerfObstacles,   // 原生遮挡表准备（重建或复用）
+    GXKPerfComposing,   // 组字全树扫描
+    GXKPerfLang,        // 齿轮键全树定位
+    GXKPerfPunct,       // 标点键全树定位
+    GXKPerfUpdateView,  // 单个软键原生 updateView + 覆盖层对位
+    GXKPerfBuckets
+};
+static BOOL GXKPunctDiagPerfOn(void);
+static void GXKPunctDiagPerfAdd(NSInteger bucket, double ms);
+#define GXK_PERF_BEGIN(tag) CFTimeInterval tag##T0 = GXKPunctDiagPerfOn() ? CACurrentMediaTime() : 0.0
+#define GXK_PERF_END(tag, bucket) \
+    do { if (tag##T0 > 0.0) GXKPunctDiagPerfAdd((bucket), (CACurrentMediaTime() - tag##T0) * 1000.0); } while (0)
+
 // 原包 Gboard 2.3.19 已确认的内容接口；只读模型，不改 actions/布局。
 @protocol GXKNativeSoftKeyContent <NSObject>
 @property(nonatomic, readonly) NSDictionary *idToViewDict;
@@ -460,7 +482,9 @@ static void GXKRefreshComposingState(UIViewController *vc) {
         return;
     }
     gComposingScanAt = now;
+    GXK_PERF_BEGIN(gxkComp); // [DIAG-perf] 组字全树扫描（节流到 0.25 秒一次）
     gComposingActive = GXKComposingFullScan(vc);
+    GXK_PERF_END(gxkComp, GXKPerfComposing);
 }
 
 // 尾随扫描：只在状态真的翻转时才触发一次界面刷新，没翻转就什么都不做。
@@ -960,10 +984,12 @@ static void (*gOrigKeyDidMoveToSuperview)(id, SEL);
 static void (*gOrigKeyDidMoveToWindow)(id, SEL);
 
 static void gxk_key_updateView(id self, SEL _cmd) {
+    GXK_PERF_BEGIN(gxkUpd); // [DIAG-perf] 单键刷新：原生 updateView + 两套覆盖层对位
     if (gOrigKeyUpdateView) gOrigKeyUpdateView(self, _cmd);
     UIView *key = (UIView *)self;
     gxk_lang_updateView(key);
     GXKReconcileActionDisplay(key);
+    GXK_PERF_END(gxkUpd, GXKPerfUpdateView);
 }
 static void gxk_key_setSoftKeyDef(id self, SEL _cmd, id model) {
     UIView *key = (UIView *)self;
@@ -1286,7 +1312,9 @@ static void GXKUpdateLangKey(UIViewController *vc) {
     gLangChinese = GXKLangCurrentIsChinese(vc);
 
     // 廉价路径：绑定仍有效时只搬图、对位、改两字透明度，不做全树定位。
+    GXK_PERF_BEGIN(gxkLang); // [DIAG-perf] 齿轮键全树定位
     UIView *currentKey = GXKFindLangKey(root);
+    GXK_PERF_END(gxkLang, GXKPerfLang);
     if (currentKey) {
         GXKLangDisplayBinding *binding = GXKLangBindingForKey(currentKey);
         if (binding.prepared) {
@@ -1652,7 +1680,10 @@ static void GXKUpdateToolbar(UIViewController *vc) {
     }
     UIView *row = nil, *logo = nil, *body = nil;
     CGRect band = CGRectZero;
-    if (!GXKToolbarScan(root, &row, &logo, &body, &band)) {
+    GXK_PERF_BEGIN(gxkTbScan); // [DIAG-perf] G 图标行全树定位
+    BOOL scanned = GXKToolbarScan(root, &row, &logo, &body, &band);
+    GXK_PERF_END(gxkTbScan, GXKPerfToolbarScan);
+    if (!scanned) {
         GXKDetachToolbar();
         gUpdatingToolbar = NO;
         return;
@@ -1832,9 +1863,11 @@ static void GXKBumpPolling(NSInteger ticks) {
             return;
         }
         gPollTicks--;
+        GXK_PERF_BEGIN(gxkPoll); // [DIAG-perf] 0.2 秒轮询一次回调：三件刷新合计
         GXKUpdateActionKey(vc);
         GXKUpdateLangKey(vc);
         GXKUpdateToolbar(vc);
+        GXK_PERF_END(gxkPoll, GXKPerfPoll);
     }];
     // scheduledTimerWithTimeInterval: 已经把表挂到默认模式；再挂 CommonModes 会让 0.2 秒轮询
     // 在滚动、动画、触摸跟踪期间继续抢主线程，那正是「动画卡顿」的来源。只留默认模式。
@@ -1933,6 +1966,7 @@ static void gkx_viewDidLayoutSubviews(id self, SEL _cmd) {
         if (seq != gLayoutSeq) return;
         UIViewController *vc = gCurrentVC;
         if (!vc || !vc.isViewLoaded) return;
+        GXK_PERF_BEGIN(gxkBeat); // [DIAG-perf] 整块布局拍：下面五步合计
         GXKRefreshComposingState(vc);
         GXKUpdateActionKey(vc);
         GXKUpdateLangKey(vc); // 换页会重建键，齿轮键覆盖层在这一拍重新对位。
@@ -1942,6 +1976,7 @@ static void gkx_viewDidLayoutSubviews(id self, SEL _cmd) {
         GXKSymbolNoteLayout();
         // 标点键长按弹层：本帧布局已定稿，键位置才是最终值；每帧至多一次全树定位。
         GXKPunctPopupUpdate(vc);
+        GXK_PERF_END(gxkBeat, GXKPerfBeat);
     });
 }
 
