@@ -292,3 +292,59 @@ legend 末尾补三行写清这些语义。
 - 本机无 clang，代码未经编译。
 - 「成对补全」路径本身仍未被真机验证过：1.4 的 11 次点击全是无配对符符号，
   日志里一次 `closer=1` 都没有。要验证得在符号页点 `（`、`「`、`【`。
+
+## 2026-12-10（后续）：给「触摸到没到」加证据（1.6）
+
+1.5 出包后的真机日志（`D:/GitHub_Clone/85fbd724-39f7-4279-adc8-bfc41101b39f.txt`，
+303 行覆盖 42.5 秒）把上一节的两个「还没验证的」都答了，同时把病灶挪到了另一处。
+
+### 已被真机证实的
+
+| 断言 | 证据 |
+|---|---|
+| 成对补全工作 | `pairTry=7 pairFilled=4 pairOk=4`；`（`(25157) `［`(26857) `《`(29762) `【`(32620) 各补一次 |
+| 右括号不补是对的 | `］`(28245) `，`(18101) `&`(22231) 均 `closer=0` |
+| 长按去重分支活了 | `cmt idx=3 ch=_ pre=5 now=5 native=0`(15622)、`cmt idx=1 ch=. pre=15 now=15 native=0`(38188) |
+| 新计数语义生效 | `findHit=8 findScans=1174`，hit 与 6 次拼音页 + 2 次数字页命中吻合 |
+
+### 新病灶：拼音页的触摸根本没到手势
+
+整份日志 `touch page=0` **0 次**、`lp page=0` **0 次**；同一时刻数字页
+`touch page=1` 6 次、`lp state=2 page=1` 102 次。两页走的是同一段代码，
+差异只在宿主：拼音页 `host=GKBSoftKeyView`（键自己），数字页
+`host=GKBSoftKeyCollectionView`（接收触摸的大 collection）。
+
+拼音页 6 次 `att` 全是 `uie=1 ges=1 inBody=1 vis=1`——挂上的那一刻一切正常。
+
+### 为什么现有日志分不出原因
+
+`shouldReceiveTouch` 第一行是
+`if (gr != gPunctGesture || !GXKPunctGestureIsAttached(key, root)) return NO;`，
+在打任何日志之前就返回。于是「触摸没送到」和「送到了被这一句拦下」在日志里
+完全同形。另一条线索是 `GXKKeyIsVisible`（`gkx.m:629`）只算裁剪交集，
+不算兄弟视图遮挡，所以 `vis=1` 并不能排除被盖住。
+
+### 改动（只加诊断，不改输入行为）
+
+1. `punct_popup.h` 新增 `GXKPunctProbeKey(UIView *root)`：对键中心点做一次
+   `[root hitTest:center withEvent:nil]`，输出
+   `probe page=… host=… attached=0/1 hit=类名 self=0/1`。
+   `self=1` 表示触摸能到键；`self=0` 表示被 `hit` 那个视图盖住。
+2. `shouldReceiveTouch` 的两条拒绝分支各记一行：
+   `touch reject not-attached page=…` 与 `touch reject stale-gesture page=…`。
+   仍然 `return NO`，行为不变。
+3. 探针只在结果变化时落盘（`static NSString *lastProbe`），复用 `find` 那套去重思路。
+4. `punct_diag.h` legend 补三行说明 `probe` 与 `touch reject` 怎么读。
+
+### 结果
+
+全套 239 个 Python 测试通过（原 237 + 新增 2）：
+`test_touch_rejection_is_logged_not_silent`、
+`test_key_probe_reports_what_receives_the_touch`。
+`RELEASE_VERSION` 1.5→1.6、`BASE_VERSION` 1.4→1.5，正文模板 `release-body-1.6.md` 就位。
+
+### 还没验证的
+
+- 本机无 clang，代码未经编译。
+- 探针要等 1.6 真机日志才能回答「拼音页是被盖住，还是附件判定失败」。
+

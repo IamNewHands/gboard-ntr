@@ -317,7 +317,10 @@ static NSString *GXKPunctDiagReport(void) {
                        "find xN=key lookup, N identical beats since it last changed\n"
                        "fast=gesture still on last key (no scan) findScans=full-tree scans findHit=scan found the key\n"
                        "pairTry=completion windows opened pairFilled=closer actually inserted pairOk=host appended 1 char\n"
-                       "pairOk>pairFilled is normal: non-pairing symbols (＋－／＊！@) are not supposed to be completed\n"];
+                       "pairOk>pairFilled is normal: non-pairing symbols (＋－／＊！@) are not supposed to be completed\n"
+                       "probe=who would receive a touch at the key centre (logged only when it changes)\n"
+                       "  self=1 touch reaches the key, self=0 it is covered by the listed view\n"
+                       "touch reject ...=a touch did arrive but the gesture refused it (not-attached / stale-gesture)\n"];
     [out appendString:[gDiagRing componentsJoinedByString:@"\n"]];
     return out;
 }

@@ -218,6 +218,30 @@ class DiagSwitchTest(unittest.TestCase):
                         ended.index("GXKPunctHidePanel();"))
         self.assertLess(ended.index("GXKPunctHidePanel();"), ended.index("GXKPunctCommit(index, preText);"))
 
+    def test_touch_rejection_is_logged_not_silent(self) -> None:
+        # 1.5 日志里拼音页 att 全 vis=1 却一次 touch page=0 都没有：
+        # 「触摸没到」和「到了被静默拒绝」在日志里长得一样，必须分开记。
+        popup = (DY / "punct_popup.h").read_text(encoding="utf-8")
+        receive = function_body(popup, "- (BOOL)gestureRecognizer:")
+        guard = receive[:receive.index("[touch locationInView:key]")]
+        self.assertIn("GXKPunctDiagLog(@\"touch reject", guard)
+        self.assertIn("stale-gesture", receive)
+        self.assertIn("not-attached", receive)
+        # 拒绝分支仍然必须 return NO，不能因为加了日志就放行。
+        self.assertIn("return NO;", guard)
+
+    def test_key_probe_reports_what_receives_the_touch(self) -> None:
+        # vis=1 只算裁剪交集，看不出兄弟视图遮挡；探针要回答「键中心点被谁接住」。
+        popup = (DY / "punct_popup.h").read_text(encoding="utf-8")
+        probe = function_body(popup, "static NSString *GXKPunctProbeKey(")
+        self.assertIn("[root hitTest:center withEvent:nil]", probe)
+        self.assertIn("self=%d", probe)
+        self.assertIn("attached=%d", probe)
+        update = function_body(popup, "static void GXKPunctPopupUpdate(UIViewController *vc) {")
+        # 探针必须只在变化时落盘，否则每拍一行又把缓冲刷爆。
+        self.assertIn("GXKPunctProbeKey(root)", update)
+        self.assertIn("isEqualToString:lastProbe", update)
+
     def test_pair_counters_separate_attempts_from_completions(self) -> None:
         """pairOk 只代表「宿主追加了一个字符」，不能当「补全成功」读。
 

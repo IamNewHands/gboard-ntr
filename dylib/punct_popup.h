@@ -239,6 +239,30 @@ static BOOL GXKPunctGestureIsAttached(UIView *key, UIView *root) {
         [host.gestureRecognizers containsObject:gr];
 }
 
+// 为什么还要单独探一次：att 行只证明「挂上的那一刻」键可见，之后键被兄弟视图盖住、
+// 被移出可见区域时，GXKKeyIsVisible 只算裁剪交集，看不出遮挡。
+// 1.5 日志里拼音页 att 全是 vis=1，但 touch page=0 一次都没出现——
+// 需要把「手势还挂不挂着」和「键中心点被谁接住」分开记，才能分清是断链还是被盖。
+static NSString *GXKPunctProbeKey(UIView *root) {
+    UIView *key = gPunctKey;
+    if (!key) return @"probe no-key";
+    if (!root || key.window != root.window) return @"probe key-not-in-root-window";
+    if (key.isHidden || key.alpha < 0.05) return @"probe key-hidden";
+    UIView *host = GXKPunctGestureHostForKey(key, root);
+    UILongPressGestureRecognizer *gr = gPunctGesture;
+    BOOL attached = host && gr && gr.enabled && gr.view == host &&
+        objc_getAssociatedObject(key, GXK_PUNCT_ASSOC_KEY) == gr &&
+        [host.gestureRecognizers containsObject:gr];
+    // 键中心点做一次 hitTest：命中键自己说明触摸链通；命中别的视图说明被盖住了。
+    CGPoint center = [key convertPoint:CGPointMake(CGRectGetMidX(key.bounds),
+                                                   CGRectGetMidY(key.bounds)) toView:root];
+    UIView *hit = CGRectContainsPoint(root.bounds, center) ? [root hitTest:center withEvent:nil] : nil;
+    BOOL selfHit = hit && (hit == key || [hit isDescendantOfView:key] || [key isDescendantOfView:hit]);
+    return [NSString stringWithFormat:@"probe page=%ld host=%@ attached=%d hit=%@ self=%d",
+            (long)GXKPunctPageForKey(key), host ? NSStringFromClass(host.class) : @"nil",
+            (int)attached, hit ? NSStringFromClass(hit.class) : @"nil", (int)selfHit];
+}
+
 // 两个可见同款则保持原生；只定位九键体中的真实目标键，不改普通点击与滑行输入。
 static UIView *GXKPunctFindKey(UIView *root) {
     Class keyClass = GXKClassCached(@"GKBSoftKeyView", &gCachedKeyClass);
@@ -458,7 +482,18 @@ static void GXKPunctCommit(NSInteger index, NSString *preText) {
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr shouldReceiveTouch:(UITouch *)touch {
     UIView *key = gPunctKey;
     UIView *root = gPunctRoot;
-    if (gr != gPunctGesture || !GXKPunctGestureIsAttached(key, root)) return NO;
+    if (gr != gPunctGesture || !GXKPunctGestureIsAttached(key, root)) {
+        // 这里必须留痕：原来静默 return NO，「触摸没到」与「到了被拒」在日志里一模一样。
+        if (GXKPunctDiagEnabled()) {
+            if (gr != gPunctGesture) GXKPunctDiagLog(@"touch reject stale-gesture page=%ld",
+                                                     (long)GXKPunctPageForKey(key));
+            else GXKPunctDiagLog(@"touch reject not-attached page=%ld key=%@ host=%@",
+                                 (long)GXKPunctPageForKey(key),
+                                 key.restorationIdentifier ?: @"nil",
+                                 gr ? NSStringFromClass(gr.view.class) : @"nil");
+        }
+        return NO;
+    }
     // collection 覆盖全部数字，但只允许从当前标点格开始；其他格直接保留原生触摸链。
     CGPoint point = [touch locationInView:key];
     BOOL accept = CGRectContainsPoint(key.bounds, point);
@@ -567,6 +602,15 @@ static void GXKPunctPopupUpdate(UIViewController *vc) {
     GXKPunctDiagHud();
     // 常数级快路径：上一帧的键仍然在同一次布局里、仍然可见、手势还在，就不扫全树。
     UIView *key = gPunctKey;
+    // 探针只在结果变化时落盘：每拍都记会重新把缓冲刷爆。
+    if (GXKPunctDiagEnabled()) {
+        static NSString *lastProbe;
+        NSString *probe = GXKPunctProbeKey(root);
+        if (![probe isEqualToString:lastProbe]) {
+            GXKPunctDiagLog(@"%@", probe);
+            lastProbe = probe;
+        }
+    }
     if (GXKPunctGestureIsAttached(key, root)) {
         if (gPunctPanel && gPunctPanel.superview != root) [root addSubview:gPunctPanel];
         // 原生复用键体时按当前加载的分页重算符号表，不按共用模型猜页。
