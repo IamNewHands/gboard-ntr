@@ -133,12 +133,21 @@ enum {
     GXKPerfLang,        // 齿轮键全树定位
     GXKPerfPunct,       // 标点键全树定位
     GXKPerfUpdateView,  // 单个软键原生 updateView + 覆盖层对位
+    // 下面五个是 beat 的拆分。1.6 的真机日志里 beat 占了全部埋点的 68.7%
+    // （1262 次、均值 2.13ms），但 beat 内部五步没有任何一个被单独计时，
+    // 于是「哪一步最贵」仍然只能猜。拆开之后下一次日志直接给出答案。
+    GXKPerfBeatAction,  // beat 里的 GXKUpdateActionKey
+    GXKPerfBeatLang,    // beat 里的 GXKUpdateLangKey
+    GXKPerfBeatToolbar, // beat 里的 GXKUpdateToolbar
+    GXKPerfBeatSymbol,  // beat 里的 GXKSymbolNoteLayout
+    GXKPerfBeatPunct,   // beat 里的 GXKPunctPopupUpdate
     GXKPerfBuckets
 };
 #endif
 
 #define GXK_PERF_WINDOW 1.0
-static const char *gPerfNames[] = {"beat", "poll", "tbs", "obst", "comp", "lang", "punc", "upd"};
+static const char *gPerfNames[] = {"beat", "poll", "tbs", "obst", "comp", "lang", "punc", "upd",
+                                   "bAct", "bLang", "bTb", "bSym", "bPun"};
 static double gPerfMs[GXKPerfBuckets], gPerfMaxMs[GXKPerfBuckets];
 static double gPerfWinMs[GXKPerfBuckets], gPerfWinMax[GXKPerfBuckets];
 static NSUInteger gPerfHits[GXKPerfBuckets], gPerfWinHits[GXKPerfBuckets];
@@ -320,7 +329,10 @@ static NSString *GXKPunctDiagReport(void) {
                        "pairOk>pairFilled is normal: non-pairing symbols (＋－／＊！@) are not supposed to be completed\n"
                        "probe=who would receive a touch at the key centre (logged only when it changes)\n"
                        "  self=1 touch reaches the key, self=0 it is covered by the listed view\n"
-                       "touch reject ...=a touch did arrive but the gesture refused it (not-attached / stale-gesture)\n"];
+                       "touch reject ...=a touch did arrive but the gesture refused it (not-attached / stale-gesture)\n"
+                       "bAct/bLang/bTb/bSym/bPun=the five steps inside one layout beat, same unit as beat\n"
+                       "  bAct action key, bLang gear key, bTb toolbar, bSym symbol page, bPun punct popup\n"
+                       "  sum of the five is beat minus untimed glue; a step far below beat means the cost is elsewhere\n"];
     [out appendString:[gDiagRing componentsJoinedByString:@"\n"]];
     return out;
 }

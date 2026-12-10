@@ -604,11 +604,18 @@ static void GXKPunctPopupUpdate(UIViewController *vc) {
     UIView *key = gPunctKey;
     // 探针只在结果变化时落盘：每拍都记会重新把缓冲刷爆。
     if (GXKPunctDiagEnabled()) {
+        // 探针每次都要对键中心做一次全树 hitTest，是这一拍里最贵的一项。
+        // 它只服务「触摸被谁接住」的排查；功能正常时没必要每拍都问，限到 1 秒一次。
         static NSString *lastProbe;
-        NSString *probe = GXKPunctProbeKey(root);
-        if (![probe isEqualToString:lastProbe]) {
-            GXKPunctDiagLog(@"%@", probe);
-            lastProbe = probe;
+        static CFTimeInterval lastProbeAt;
+        CFTimeInterval probeNow = CACurrentMediaTime();
+        if (probeNow - lastProbeAt >= 1.0) {
+            lastProbeAt = probeNow;
+            NSString *probe = GXKPunctProbeKey(root);
+            if (![probe isEqualToString:lastProbe]) {
+                GXKPunctDiagLog(@"%@", probe);
+                lastProbe = probe;
+            }
         }
     }
     if (GXKPunctGestureIsAttached(key, root)) {

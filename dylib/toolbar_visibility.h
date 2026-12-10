@@ -88,6 +88,42 @@ static BOOL GXKToolbarContentRect(UIView *view, UIView *root, CGRect *outRect) {
     return YES;
 }
 
+// 便宜的几何前置筛：裁剪只会把矩形缩小，绝不会放大。所以「未裁剪的 layer 矩形」
+// 都不碰 band 的视图，裁剪之后更不可能碰到，可以整段跳过昂贵的祖先链校验
+// （GXKToolbarClippedViewRect 每层都要 convertRect + 两次 CATransform3DIsIdentity，深 64 层）。
+//
+// 只在几何可证时给结论，其余一律返回 YES 落回完整路径：
+// - 有动画：presentation 位置可能已经离开模型位置；
+// - 非恒等变换：同上；
+// - 响应 image 且 layer 不裁剪：绘制可能溢出自身 bounds（走 overflow 分支时算的是整棵树）。
+static BOOL GXKToolbarViewMayReachBand(UIView *view, UIView *root, CGRect band) {
+    if (!view || !root) return YES;
+    CALayer *layer = view.layer;
+    if (!layer || layer.animationKeys.count) return YES;
+    if (!CATransform3DIsIdentity(layer.transform) ||
+        !CATransform3DIsIdentity(layer.sublayerTransform)) return YES;
+    Class keyClass = GXKClassCached(@"GKBSoftKeyView", &gCachedKeyClass);
+    BOOL rectOwned = (keyClass && [view isKindOfClass:keyClass]) ||
+                     [view isKindOfClass:[UIButton class]] ||
+                     [view isKindOfClass:[UICollectionView class]] ||
+                     [view isKindOfClass:[UILabel class]];
+    if (!rectOwned && [view respondsToSelector:@selector(image)]) {
+        BOOL bounded = layer.masksToBounds ||
+                       [layer.contentsGravity isEqualToString:kCAGravityResize] ||
+                       [layer.contentsGravity isEqualToString:kCAGravityResizeAspect];
+        if (!bounded) return YES; // 可能溢出自身 bounds：几何不可证。
+    }
+    // 祖先上还在跑的动画会让 presentation 位置离开模型位置：convertRect 只算模型值，
+    // 这时不能给否定结论。这条只看 animationKeys，不做任何 convertRect，仍然便宜。
+    for (CALayer *ancestor = layer.superlayer; ancestor; ancestor = ancestor.superlayer) {
+        if (ancestor.animationKeys.count) return YES;
+        if (ancestor == root.layer) break;
+    }
+    CGRect raw = [layer convertRect:layer.bounds toLayer:root.layer];
+    if (!GXKToolbarFiniteRect(raw)) return YES;
+    return !CGRectIsEmpty(CGRectIntersection(raw, band));
+}
+
 static BOOL GXKToolbarContentBlocks(UIView *view, UIView *root, CGRect band) {
     CGRect rect = CGRectZero;
     if (!GXKToolbarContentRect(view, root, &rect)) return YES;
@@ -162,6 +198,7 @@ static BOOL GXKToolbarNativeRightBoundary(UIView *root, UIView *logo, CGRect str
     if (!GXKToolbarPrepareNativeObstacles(root, logo)) return NO;
     CGFloat right = CGRectGetMaxX(strip);
     for (UIView *view in gToolbarObstacles) {
+        if (!GXKToolbarViewMayReachBand(view, root, strip)) continue; // 便宜前置筛
         CGRect rect = CGRectZero;
         if (!GXKToolbarContentRect(view, root, &rect)) return NO;
         if (CGRectIsEmpty(CGRectIntersection(rect, strip))) continue;
@@ -179,6 +216,7 @@ static BOOL GXKToolbarNativeSpaceClear(UIView *root, UIView *logo, CGRect band) 
     GXK_PERF_END(gxkObst, GXKPerfObstacles);
     if (!ready) return NO;
     for (UIView *view in gToolbarObstacles) {
+        if (!GXKToolbarViewMayReachBand(view, root, band)) continue; // 便宜前置筛
         if (GXKToolbarContentBlocks(view, root, band)) return NO;
     }
     return YES;

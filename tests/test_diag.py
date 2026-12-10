@@ -218,6 +218,29 @@ class DiagSwitchTest(unittest.TestCase):
                         ended.index("GXKPunctHidePanel();"))
         self.assertLess(ended.index("GXKPunctHidePanel();"), ended.index("GXKPunctCommit(index, preText);"))
 
+    def test_beat_is_split_into_named_sub_buckets(self) -> None:
+        # beat 占了全部埋点的 68.7%（1262 次、均值 2.13ms），但内部五步没有单独计时，
+        # 于是「哪一步最贵」只能猜。拆开之后下一次日志直接给出答案。
+        for bucket in ("GXKPerfBeatAction", "GXKPerfBeatLang", "GXKPerfBeatToolbar",
+                       "GXKPerfBeatSymbol", "GXKPerfBeatPunct"):
+            self.assertIn(bucket, self.diag)
+        names = self.diag[self.diag.index("gPerfNames[] ="):]
+        names = names[:names.index(";")]
+        for short in ("bAct", "bLang", "bTb", "bSym", "bPun"):
+            self.assertIn('"' + short + '"', names)
+        # 五个子桶必须各自真的包住那一次调用，否则只是多了五个恒为 0 的数。
+        for tag, call in (("gxkBAct", "GXKUpdateActionKey(vc)"),
+                          ("gxkBLang", "GXKUpdateLangKey(vc)"),
+                          ("gxkBTb", "GXKUpdateToolbar(vc)"),
+                          ("gxkBSym", "GXKSymbolNoteLayout()"),
+                          ("gxkBPun", "GXKPunctPopupUpdate(vc)")):
+            self.assertIn("GXK_PERF_BEGIN(" + tag + ")", self.source)
+            start = self.source.index("GXK_PERF_BEGIN(" + tag + ")")
+            end = self.source.index("GXK_PERF_END(" + tag + ",", start)
+            self.assertIn(call, self.source[start:end], tag)
+        # 子桶名字不能和已有的 lang/punc 桶撞名，否则报告里分不清是谁。
+        self.assertNotIn('"lang", "punc", "bLang"', names)
+
     def test_touch_rejection_is_logged_not_silent(self) -> None:
         # 1.5 日志里拼音页 att 全 vis=1 却一次 touch page=0 都没有：
         # 「触摸没到」和「到了被静默拒绝」在日志里长得一样，必须分开记。

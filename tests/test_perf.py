@@ -725,6 +725,54 @@ class PerfContracts(unittest.TestCase):
         report = find[find.index("if (diag) {"):]
         self.assertIn("componentsJoinedByString", report)
 
+    def test_obstacle_scan_prefilters_on_cheap_geometry(self):
+        """遮挡表每个视图的完整判定要沿祖先链逐层 convertRect，先做一次便宜几何筛。
+
+        1.6 真机日志：obst 桶 n=907 只占 45ms，但 beat 每拍 2.13ms 里有相当部分
+        花在这条 800 节点注册表的逐项复算上，而其中绝大多数视图离 band 很远。
+        裁剪只会缩小矩形，所以「未裁剪矩形就不碰 band」是安全的前置否定——
+        但只在几何可证时成立：有动画、有非恒等变换、或未裁剪且可能溢出的图像视图，
+        都必须落回完整路径。
+        """
+        vis = (ROOT / "dylib/toolbar_visibility.h").read_text(encoding="utf-8")
+        guard = function_body(vis, "static BOOL GXKToolbarViewMayReachBand(")
+        # 三种「几何不可证」都必须返回 YES（放行到完整路径），不能给否定结论。
+        self.assertIn("layer.animationKeys.count) return YES", guard)
+        self.assertIn("CATransform3DIsIdentity(layer.transform)", guard)
+        self.assertIn("CATransform3DIsIdentity(layer.sublayerTransform)", guard)
+        self.assertIn("if (!bounded) return YES;", guard)
+        self.assertIn("return !CGRectIsEmpty(CGRectIntersection(raw, band));", guard)
+        # 两处逐项复算都必须先过前置筛，否则筛选形同虚设。
+        boundary = function_body(vis, "static BOOL GXKToolbarNativeRightBoundary(")
+        self.assertLess(boundary.index("GXKToolbarViewMayReachBand(view, root, strip)"),
+                        boundary.index("GXKToolbarContentRect(view, root, &rect)"))
+        space = function_body(vis, "static BOOL GXKToolbarNativeSpaceClear(")
+        self.assertLess(space.index("GXKToolbarViewMayReachBand(view, root, band)"),
+                        space.index("GXKToolbarContentBlocks(view, root, band)"))
+        # 前置筛只允许「跳过」，绝不允许把某个视图判成安全之外的东西：
+        # 它返回 NO 时循环必须 continue，不能 return YES 直接放行整张表。
+        for body in (boundary, space):
+            for line in body.splitlines():
+                if "GXKToolbarViewMayReachBand(" in line:
+                    self.assertIn("continue;", line)
+
+    def test_action_and_toolbar_title_sizes_are_cached(self):
+        """标题排版只在标题或字体变化时重算，不是每拍每键都排一次。"""
+        action = (ROOT / "dylib/action_key_display.h").read_text(encoding="utf-8")
+        cache = function_body(action, "static CGSize GXKActionTitleSize(")
+        self.assertIn("cachedFont == font", cache)
+        self.assertIn("isEqualToString:title", cache)
+        self.assertIn("sizeWithAttributes:", cache)
+        reconcile = function_body(action, "static void GXKReconcileActionDisplay(UIView *key) {")
+        self.assertIn("GXKActionTitleSize(title, font)", reconcile)
+        self.assertNotIn("sizeWithAttributes:", reconcile)
+        toolbar = function_body(self.source, "static CGSize GXKToolbarTitleSize(")
+        self.assertIn("sizeWithAttributes:", toolbar)
+        self.assertIn("fonts[i] == font", toolbar)
+        geometry = function_body(self.source, "static BOOL GXKSyncToolbarGeometry(")
+        self.assertIn("GXKToolbarTitleSize(button.currentTitle, font)", geometry)
+        self.assertNotIn("sizeWithAttributes:", geometry)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

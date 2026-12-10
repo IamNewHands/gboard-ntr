@@ -348,3 +348,49 @@ legend 末尾补三行写清这些语义。
 - 本机无 clang，代码未经编译。
 - 探针要等 1.6 真机日志才能回答「拼音页是被盖住，还是附件判定失败」。
 
+
+## 2026-12-10（后续）：按 1.6 真机日志做性能优化（1.7）
+
+### 依据
+
+1.6 日志 `D:\GitHub_Clone\4d11d4b1-e0ae-429f-a23f-bf86bf66af95.txt` 第 6 行：
+
+```
+perf avg/max ms beat=2.13/5.74 n=1262 poll=1.74/3.50 n=11 tbs=0.19/1.41 n=58 obst=0.05/1.43 n=907
+comp=0.15/0.69 n=119 lang=0.12/0.36 n=1278 punc=0.25/0.49 n=403 upd=0.23/1.95 n=3806
+```
+
+beat 独占 1262×2.13 ≈ 2687ms 中的绝大部分（68.7%），但内部五步没有单独计时——
+这是唯一一个「知道很贵、但不知道贵在哪」的位置。upd 桶 3806 次是最高频的一项。
+
+### 改动
+
+1. `punct_diag.h`：桶枚举新增 `GXKPerfBeatAction/Lang/Toolbar/Symbol/Punct`，
+   `gPerfNames` 追加 `bAct/bLang/bTb/bSym/bPun`；legend 补三行说明「五个子桶之和 = beat 减去未计时的胶水」。
+2. `gkx.m` 的 `gkx_viewDidLayoutSubviews`：五步各自 `GXK_PERF_BEGIN/END` 包住。
+3. `toolbar_visibility.h`：新增 `GXKToolbarViewMayReachBand`，
+   在 `GXKToolbarNativeRightBoundary` 与 `GXKToolbarNativeSpaceClear` 的逐项循环前做一次便宜几何筛。
+   安全前提：裁剪只缩小矩形；有动画/非恒等变换/未裁剪图像视图一律返回 YES 落回完整路径。
+   祖先动画也要查——presentation 位置会离开模型位置，所以沿 superlayer 只看 `animationKeys`。
+4. `action_key_display.h`：新增 `GXKActionTitleSize` 单条目缓存（标题+字体）。
+5. `gkx.m`：新增 `GXKToolbarTitleSize` 八条目小表，`GXKSyncToolbarGeometry` 改用它。
+6. `action_key_display.h` 的 `GXKReconcileActionDisplay`：写入前加 `upToDate` 早退，
+   覆盖字体/颜色/标题/外框/隐藏/两层父视图与层序/可访问性，外加 `iconDirty` 例外。
+7. `punct_popup.h`：键中心探针限到 1 秒一次（原本每拍一次全树 hitTest）。
+
+### 结果
+
+全套 243 个 Python 测试通过（1.6 的 239 + 新增 4）：
+`test_beat_is_split_into_named_sub_buckets`、`test_obstacle_scan_prefilters_on_cheap_geometry`、
+`test_action_and_toolbar_title_sizes_are_cached`、`test_reconcile_skips_writes_when_the_key_already_matches`。
+`RELEASE_VERSION` 1.6→1.7、`BASE_VERSION` 1.5→1.6，正文模板 `release-body-1.7.md` 就位。
+
+### 还没验证的
+
+- 本机无 clang，代码未经编译。
+- 五处改动都是「减少重复劳动」，没有一处改变判定语义；但早退与前置筛都依赖
+  「状态没变就不写」这个假设，需要 1.7 真机日志确认 `beat` 与 `upd` 的均值确实下降、
+  且没有出现界面不刷新的回归。
+- 五个子桶之和应当略小于 beat；若某个子桶远小于 beat，说明剩余成本在未计时的胶水里，
+  下一轮再往里拆。
+

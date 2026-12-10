@@ -1617,6 +1617,28 @@ static void GXKSyncToolbarStyle(UIView *body) {
     }
 }
 
+// 工具条标题的排版缓存：标题只有五个固定词，字体一次布局内不变。
+// 小表 + 线性查找就够（条目数 = 标题数 x 字体数，个位数）。
+static CGSize GXKToolbarTitleSize(NSString *title, UIFont *font) {
+    if (!font) return CGSizeZero;
+    static NSString *titles[8];
+    static UIFont *fonts[8];
+    static CGSize sizes[8];
+    static NSUInteger count;
+    if (!title) title = @"";
+    for (NSUInteger i = 0; i < count; i++) {
+        if (fonts[i] == font && [titles[i] isEqualToString:title]) return sizes[i];
+    }
+    CGSize size = [title sizeWithAttributes:@{NSFontAttributeName:font}];
+    if (count < 8) {
+        titles[count] = title;
+        fonts[count] = font;
+        sizes[count] = size;
+        count++;
+    }
+    return size;
+}
+
 // Same current Band owns hit area and visual anchor; validate before every visible reuse.
 static BOOL GXKSyncToolbarGeometry(UIStackView *stack, CGRect hostBand) {
     if (!GXKToolbarFiniteRect(hostBand) || !GXKToolbarFiniteRect(gToolbarGlyphRoot) || !stack.arrangedSubviews.count) return NO;
@@ -1626,7 +1648,8 @@ static BOOL GXKSyncToolbarGeometry(UIStackView *stack, CGRect hostBand) {
         if (![button isKindOfClass:[GXKToolbarButton class]]) return NO;
         UIFont *font = button.titleLabel.font;
         if (!font) return NO;
-        CGSize textSize = [button.currentTitle sizeWithAttributes:@{NSFontAttributeName:font}];
+        // 五个按钮每拍各排一次版。标题与字体在一次布局内都不变，按「标题+字体」缓存。
+        CGSize textSize = GXKToolbarTitleSize(button.currentTitle, font);
         CGFloat textHeight = MAX(font.lineHeight, textSize.height);
         // 负的 titleEdgeInsets 已经把标题区撑回整行高度（见 GXKMakeToolbar），
         // 所以「放不放得下」只看这一格：22pt 行上 19.09pt 的标题刚好放得下。
@@ -1968,14 +1991,25 @@ static void gkx_viewDidLayoutSubviews(id self, SEL _cmd) {
         if (!vc || !vc.isViewLoaded) return;
         GXK_PERF_BEGIN(gxkBeat); // [DIAG-perf] 整块布局拍：下面五步合计
         GXKRefreshComposingState(vc);
+        // 每一步单独计时：beat 合计占了全部埋点的 68.7%，不拆开就只能猜哪一步贵。
+        GXK_PERF_BEGIN(gxkBAct);
         GXKUpdateActionKey(vc);
+        GXK_PERF_END(gxkBAct, GXKPerfBeatAction);
+        GXK_PERF_BEGIN(gxkBLang);
         GXKUpdateLangKey(vc); // 换页会重建键，齿轮键覆盖层在这一拍重新对位。
+        GXK_PERF_END(gxkBLang, GXKPerfBeatLang);
+        GXK_PERF_BEGIN(gxkBTb);
         GXKUpdateToolbar(vc);
+        GXK_PERF_END(gxkBTb, GXKPerfBeatToolbar);
         // 锁定只在这一拍校正：本帧布局已定稿，判定才准；且每帧至多一次，
         // 不在上面那几十次同步回调里做全树扫描。
+        GXK_PERF_BEGIN(gxkBSym);
         GXKSymbolNoteLayout();
+        GXK_PERF_END(gxkBSym, GXKPerfBeatSymbol);
         // 标点键长按弹层：本帧布局已定稿，键位置才是最终值；每帧至多一次全树定位。
+        GXK_PERF_BEGIN(gxkBPun);
         GXKPunctPopupUpdate(vc);
+        GXK_PERF_END(gxkBPun, GXKPerfBeatPunct);
         GXK_PERF_END(gxkBeat, GXKPerfBeat);
     });
 }

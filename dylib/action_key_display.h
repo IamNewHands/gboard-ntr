@@ -169,6 +169,22 @@ static void GXKRecordActionIconWrite(UIView *icon, UIImage *image, BOOL highligh
     }
 }
 
+// 标题只有「重输 / 收起 / 换行」三种，字体在一次布局内不变。
+// 1.6 真机日志里 beat 每拍 2.13ms、每秒约 17 拍，而每个已绑定的键每一拍都要
+// 重新跑一次文本排版（[title sizeWithAttributes:]）。单条目缓存就够：
+// 同一时刻只有一把动作键，标题或字体一变缓存自然失效。
+static CGSize GXKActionTitleSize(NSString *title, UIFont *font) {
+    if (!font || !title.length) return CGSizeZero;
+    static NSString *cachedTitle;
+    static UIFont *cachedFont;
+    static CGSize cachedSize;
+    if (cachedFont == font && [cachedTitle isEqualToString:title]) return cachedSize;
+    cachedTitle = title;
+    cachedFont = font;
+    cachedSize = [title sizeWithAttributes:@{NSFontAttributeName:font}];
+    return cachedSize;
+}
+
 static void GXKReconcileActionDisplay(UIView *key) {
     if (!key) return;
     GXKActionDisplayBinding *binding = GXKActionDisplayForKey(key);
@@ -207,7 +223,7 @@ static void GXKReconcileActionDisplay(UIView *key) {
     UIColor *color = icon.foregroundColor;
     UIFont *font = GXKNativeActionFont(key, root);
     NSString *title = GXKActionTitle(vc);
-    CGSize textSize = font ? [title sizeWithAttributes:@{NSFontAttributeName:font}] : CGSizeZero;
+    CGSize textSize = GXKActionTitleSize(title, font);
     BOOL contentReady = icon && model && nativeContent && nativeContent != binding.label &&
         [nativeContent isKindOfClass:[UIView class]] &&
         [icon isDescendantOfView:nativeContent] && [color isKindOfClass:[UIColor class]] && font;
@@ -270,6 +286,27 @@ static void GXKReconcileActionDisplay(UIView *key) {
     binding.session = gActionDisplaySession;
     binding.clickAllowed = clickAllowed;
     binding.confirmed = actions || continuity;
+    // 每拍都会走到这里：1.6 真机 upd 桶 3806 次 / 1262 拍。上面已经把「该显示什么」
+    // 全部算完，如果屏上现状与算出来的完全一致，就没有任何需要写的东西——
+    // 跳过 CATransaction、八个属性赋值、convertRect 与可访问性刷新。
+    // 唯一的例外是原生图标被写过：那种情况必须走完整路径把它清掉。
+    BOOL iconDirty = icon.image || icon.highlightedImage;
+    CGRect inputRect = [key convertRect:key.bounds toView:host];
+    UIAccessibilityTraits wantedTraits = UIAccessibilityTraitKeyboardKey |
+        (clickAllowed ? UIAccessibilityTraitNone : UIAccessibilityTraitNotEnabled);
+    BOOL upToDate = binding.prepared && !changed && !iconDirty &&
+        [binding.label.font isEqual:font] && [binding.label.textColor isEqual:color] &&
+        [binding.label.text isEqualToString:title] &&
+        CGRectEqualToRect(binding.label.frame, key.bounds) && !binding.label.hidden &&
+        binding.label.superview == key && key.subviews.lastObject == binding.label &&
+        CGRectEqualToRect(binding.inputButton.frame, inputRect) &&
+        binding.inputButton.superview == host && host.subviews.lastObject == binding.inputButton &&
+        [binding.inputButton.accessibilityLabel isEqualToString:title] &&
+        binding.inputButton.accessibilityTraits == wantedTraits;
+    if (upToDate) {
+        binding.reconciling = NO;
+        return;
+    }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (![binding.label.font isEqual:font]) binding.label.font = font;
@@ -280,13 +317,11 @@ static void GXKReconcileActionDisplay(UIView *key) {
     // Native content is already first. Append to key, not the native dictionary.
     if (binding.label.superview != key) [key addSubview:binding.label];
     if (key.subviews.lastObject != binding.label) [key bringSubviewToFront:binding.label];
-    CGRect inputRect = [key convertRect:key.bounds toView:host];
     if (!CGRectEqualToRect(binding.inputButton.frame, inputRect)) binding.inputButton.frame = inputRect;
     if (binding.inputButton.superview != host) [host addSubview:binding.inputButton];
     if (host.subviews.lastObject != binding.inputButton) [host bringSubviewToFront:binding.inputButton];
     binding.inputButton.accessibilityLabel = title;
-    binding.inputButton.accessibilityTraits = UIAccessibilityTraitKeyboardKey |
-        (clickAllowed ? UIAccessibilityTraitNone : UIAccessibilityTraitNotEnabled);
+    binding.inputButton.accessibilityTraits = wantedTraits;
     binding.prepared = YES;
     // Our previously cleared nil getters are not new native writes. Initial or
     // replacement identities already start with nil snapshots; setters capture

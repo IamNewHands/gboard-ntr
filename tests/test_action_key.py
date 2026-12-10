@@ -273,6 +273,34 @@ class ActionKeySourceContracts(unittest.TestCase):
         self.assertIn("binding.clickAllowed = clickAllowed", reconcile)
         self.assertIn("binding.clickAllowed && !clickAllowed", reconcile)
 
+    def test_reconcile_skips_writes_when_the_key_already_matches(self):
+        """每拍都会重算一遍该显示什么；算完发现屏上已经一致就不该再写一遍。
+
+        1.6 真机日志：upd 桶 3806 次 / 1262 拍，是唯一比 beat 还高频的埋点。
+        它每一拍都对每个已绑定键跑一次 CATransaction + 八个属性赋值。
+        早退必须覆盖全部可写状态，漏一项就会出现「界面不刷新」的回归。
+        """
+        reconcile = function_body(self.display, "static void GXKReconcileActionDisplay(UIView *key) {")
+        early = reconcile[reconcile.index("BOOL upToDate"):reconcile.index("if (upToDate)")]
+        # 可写状态逐项覆盖：字体、颜色、标题、外框、隐藏、两层父视图与层序、可访问性。
+        for required in ("binding.prepared", "!changed", "!iconDirty",
+                         "binding.label.font", "binding.label.textColor", "binding.label.text",
+                         "binding.label.frame", "binding.label.hidden", "binding.label.superview",
+                         "binding.inputButton.frame", "binding.inputButton.superview",
+                         "accessibilityLabel", "accessibilityTraits"):
+            self.assertIn(required, early, required)
+        # 原生图标被写过时必须走完整路径，否则会残留一张原生图。
+        self.assertIn("BOOL iconDirty = icon.image || icon.highlightedImage;", reconcile)
+        # 早退分支只允许跳过写入，不允许跳过「这一轮已经结束」的收尾。
+        body = reconcile[reconcile.index("if (upToDate) {"):reconcile.index("[CATransaction begin]")]
+        self.assertIn("binding.reconciling = NO;", body)
+        self.assertIn("return;", body)
+        self.assertNotIn("binding.prepared = YES;", body)
+        # 写入块仍然完整存在：早退是快路径，不是替代品。
+        writes = reconcile[reconcile.index("[CATransaction begin]"):]
+        self.assertIn("binding.label.font = font", writes)
+        self.assertIn("GXKClearIconImages(icon)", writes)
+
     def test_native_completed_update_reconciles_same_key_without_a_queue_handoff(self):
         guard = function_body(self.source, "static void gxk_key_updateView(id self, SEL _cmd)")
         self.assertIn("gOrigKeyUpdateView", guard)
