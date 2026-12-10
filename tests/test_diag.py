@@ -286,6 +286,39 @@ class DiagSwitchTest(unittest.TestCase):
             self.assertIn("gDiagPairFilled++;", block, site)
 
 
+    def test_perf_bucket_enums_stay_in_sync(self) -> None:
+        """两份桶枚举必须逐项一致。
+
+        punct_diag.h 在 gkx.m 末尾才 import，而 beat 的埋点在中段，所以 gkx.m
+        必须自带一份同样的枚举，并用 GXK_PERF_BUCKETS_DEFINED 挡住重复定义。
+        两份一旦错位，埋点写进越界下标——编译期报「undeclared identifier」，
+        这正是 1.7 第一次 CI 的失败原因。这里把「靠人记住」换成断言。
+        """
+        def buckets(source: str, start_marker: str) -> list:
+            body = source[source.index(start_marker):]
+            body = body[body.index("enum {"):]
+            body = body[:body.index("};")]
+            names = []
+            for raw in body.splitlines():
+                line = raw.split("//")[0].strip().rstrip(",").strip()
+                if not line or "=" in line:
+                    continue
+                names.append(line)
+            return names
+
+        in_gkx = buckets(self.source, "#define GXK_PERF_BUCKETS_DEFINED 1")
+        in_diag = buckets(self.diag, "#ifndef GXK_PERF_BUCKETS_DEFINED")
+        self.assertTrue(in_gkx, "gkx.m 里没找到桶枚举")
+        self.assertEqual(in_gkx, in_diag)
+        # 守卫宏必须真的在：两份枚举同处一个编译单元，否则重复定义。
+        self.assertIn("#ifndef GXK_PERF_BUCKETS_DEFINED", self.diag)
+        # 名字表要覆盖除哨兵外的每一个桶，否则报告里会出现空名字。
+        self.assertEqual(in_diag[-1], "GXKPerfBuckets")
+        names_table = self.diag[self.diag.index("gPerfNames[] ="):]
+        names_table = names_table[:names_table.index("};")]
+        self.assertEqual(names_table.count('"'), (len(in_diag) - 1) * 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

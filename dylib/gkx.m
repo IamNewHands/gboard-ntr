@@ -201,6 +201,14 @@ enum {
     GXKPerfLang,        // 齿轮键全树定位
     GXKPerfPunct,       // 标点键全树定位
     GXKPerfUpdateView,  // 单个软键原生 updateView + 覆盖层对位
+    // beat 的五个子桶。punct_diag.h 里有一份同名枚举，但那份在本文件末尾才 import，
+    // 而 beat 的埋点在中段，所以这里必须先有一份完整副本。两份必须逐项一致，
+    // tests/test_diag.py 的 test_perf_bucket_enums_stay_in_sync 守着这件事。
+    GXKPerfBeatAction,  // beat 里的 GXKUpdateActionKey
+    GXKPerfBeatLang,    // beat 里的 GXKUpdateLangKey
+    GXKPerfBeatToolbar, // beat 里的 GXKUpdateToolbar
+    GXKPerfBeatSymbol,  // beat 里的 GXKSymbolNoteLayout
+    GXKPerfBeatPunct,   // beat 里的 GXKPunctPopupUpdate
     GXKPerfBuckets
 };
 static BOOL GXKPunctDiagPerfOn(void);
