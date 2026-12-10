@@ -2,6 +2,16 @@
 #define GXK_TOOLBAR_LAYOUT_H
 static CGRect gToolbarImageDrawnRoot; // Unclipped drawn rect of the current image measurement.
 static CGRect gToolbarGlyphRoot; // Published only by the current Band measurement, never an obstacle image read.
+// 本次 Band 测量同时给出的「本拍无遮挡」证据，全部用 row 自己的坐标系存。
+//
+// 为什么不用 root 坐标：band 在 row 坐标里构造，转成 root 再转回来会差 ~1e-10pt，
+// 而 CGRectContainsRect 是精确比较——那点误差足以让包含判定随机失败，优化时灵时不灵。
+// row 坐标下候选 band 与被证明的区间是同一组数值（candidate.maxX 就是 rightInRoot
+// 反算回来的 right），包含判定退化成精确相等，没有任何浮点歧义。
+static __weak UIView *gToolbarBandProofRow;
+static CGRect gToolbarBandProofBand;
+// 本次 Band 测量里 GXKToolbarPrepareNativeObstacles 已经确认过（键盘体守卫通过）。
+static BOOL gToolbarBandProofPrepared;
 static CGRect gToolbarBandCacheCandidateRoot;
 // Read native image-layer geometry; never infer drawing from UIView.contentMode or a full-row logo frame.
 static BOOL GXKToolbarIconSized(CGRect rect) {
@@ -128,6 +138,9 @@ static BOOL GXKToolbarGlyphRect(UIView *view, UIView *base, CGRect *outRect) {
 // Only actual visible native contents delimit the G band; containers alone reserve no pixels.
 static BOOL GXKToolbarBand(UIView *row, UIView *logo, UIView *root, CGRect *outBand) {
     gToolbarGlyphRoot = CGRectZero;
+    gToolbarBandProofRow = nil;
+    gToolbarBandProofBand = CGRectZero;
+    gToolbarBandProofPrepared = NO;
     if (outBand) *outBand = CGRectZero;
     if (!row || !logo || logo.superview != row || !root) return NO;
     CGRect logoRect = logo.frame;
@@ -161,6 +174,16 @@ static BOOL GXKToolbarBand(UIView *row, UIView *logo, UIView *root, CGRect *outB
     right = [row convertPoint:CGPointMake(rightInRoot, CGRectGetMinY(strip)) fromView:root].x;
     CGRect candidate = CGRectMake(left, top, right - left, barHeight);
     CGRect candidateInRoot = [row convertRect:candidate toView:root];
+    // 右边界循环刚刚证明：strip 里从 left 到 right 之间没有任何原生遮挡
+    // （每个可能碰到的视图都算过真实内容矩形，碰到的都把边界推到了自己左边）。
+    // candidate 的横向范围正是 [left, right]，与已证明区间是同一组数值——
+    // 所以 candidate 就是那张证明，直接把它记下来，同一拍不必再跑第二遍全量校验。
+    // 只对真正落在 root 里的 candidate 发布：越界的 band 本来就会被拒绝，
+    // 不该留下一份「已证明」的假证据。
+    if (CGRectContainsRect(root.bounds, candidateInRoot)) {
+        gToolbarBandProofRow = row;
+        gToolbarBandProofBand = candidate;
+    }
     if (gToolbarBandCacheValid && gToolbarBandCacheRow == row && gToolbarBandCacheLogo == logo &&
         CGSizeEqualToSize(gToolbarBandCacheRowSize, row.bounds.size) &&
         CGRectEqualToRect(gToolbarBandCacheLogoFrame, logoRect) &&

@@ -425,3 +425,63 @@ dylib/gkx.m:2012:31: error: use of undeclared identifier 'GXKPerfBeatPunct'
 - 五个子桶之和应当略小于 beat；若某个子桶远小于 beat，说明剩余成本在未计时的胶水里，
   下一轮再往里拆。
 
+---
+
+## 2026-12-10（再后续）：按 1.7 真机日志做 1.8
+
+### 1.7 日志给出的答案
+
+`D:\GitHub_Clone\be7734b2-d597-4f81-bcad-79471303ce65.txt`（386 行，1772 拍）：
+
+```
+beat=1.76/4.81 n=1772  poll=0.71/0.96 n=9   tbs=0.17/1.41 n=74  obst=0.06/0.23 n=1464
+comp=0.19/0.52 n=177   lang=0.13/0.37 n=1785 punc=0.25/0.79 n=785 upd=0.23/2.57 n=3870
+bAct=0.22/2.86  bLang=0.22/2.84  bTb=1.15/4.04  bSym=0.00/0.06  bPun=0.15/0.81
+```
+
+- `beat` 2.13 → 1.76（−17%），1.7 的三处减少重复劳动确实生效。
+- `upd` 1.6 是 0.23/1.95，1.7 是 0.23/2.57——**均值一点没降**。1.7 的「状态一致就不写」
+  早退没有降低单次成本：成本不在写，而在每次调用本身（`GXKKeyIsVisible` 沿 superview 链
+  做 convertRect 求交）。这条判断当时是错的，记录在此。
+- 五子桶 0.22+0.22+1.15+0.00+0.15 = 1.74，beat 1.76，未计时胶水只有 0.02ms（1.1%）。
+  说明成本几乎全在这五步里，`bTb` 是唯一值得动的地方。
+
+### 1.8 的改动
+
+`bTb` 占 beat 65%，但同一次日志里 `tbs`（全树扫描）只有 0.17、`obst`（遮挡表准备）
+只有 0.06——成本既不在找视图也不在重建表，而在**每拍跑两遍遮挡校验**：
+`GXKToolbarBand` 内一次 `GXKToolbarNativeRightBoundary`，`GXKUpdateToolbar` 里又一次
+`GXKToolbarNativeSpaceClear`。两遍输入相同，结论必然相同。
+
+改动只有一处核心：让第一次测量直接充当证据。
+
+1. `toolbar_layout.h`：`GXKToolbarBand` 入口清零 `gToolbarBandProofRow/Band/Prepared`；
+   右边界测量之后，在 `candidate` 落入 root 时把它记为证据（`gToolbarBandProofBand = candidate`）。
+2. `toolbar_visibility.h`：新增 `GXKToolbarBandIsProvenClear(UIView *row, CGRect band)`，
+   逐条验证 row 是测量时那个、band 被证据包含、守卫跑过。`GXKToolbarNativeRightBoundary`
+   在 `GXKToolbarPrepareNativeObstacles` 成功后置 `gToolbarBandProofPrepared = YES`。
+3. `gkx.m`：`GXKUpdateToolbar` 两处（复用路径与扫描路径）改成
+   `proven || GXKToolbarNativeSpaceClear(...)`，原路径保留为不可证时的唯一出口。
+
+**坐标选择是这一版的关键**：证据最初用 root 坐标存，band 在 row 坐标构造、转 root 再
+转回来差约 1e-10pt，而 `CGRectContainsRect` 是精确比较——那点误差足以让包含判定随机失败，
+优化会时灵时不灵。改成 row 坐标后 `candidate.maxX` 与 `right` 是同一组数值，包含判定
+退化成精确相等。`tests/test_perf.py::test_band_measurement_replaces_the_second_obstacle_pass`
+把这条钉住（断言证据用 `gToolbarBandProofRow = row` 而非 root 坐标）。
+
+键盘体守卫没有跳过：独立 26 键体可见时工具条仍然让位，这与遮挡无关，
+`GXKToolbarPrepareNativeObstacles` 照跑。
+
+### 结果
+
+全套 245 个 Python 测试通过（1.7 的 244 + 新增 1）。`RELEASE_VERSION` 1.7→1.8、
+`BASE_VERSION` 1.6→1.7，正文模板 `release-body-1.8.md` 就位。
+
+### 还没验证的
+
+- 本机无 clang，代码未经编译。
+- 预期 `bTb` 从 1.15 降到 0.3–0.5、`beat` 从 1.76 降到 1.0 附近，这是估算，取决于遮挡项
+  数量，只有 1.8 真机日志能证实。
+- 若 `bTb` 没降，说明成本不在第二遍校验，而在 `GXKToolbarBand` 内部（`GXKToolbarGlyphRect`
+  的 128 节点子树遍历或 `GXKToolbarContentRect` 的祖先链），下一轮往那里拆。
+

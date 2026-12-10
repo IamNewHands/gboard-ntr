@@ -1695,7 +1695,10 @@ static void GXKUpdateToolbar(UIViewController *vc) {
         CGRect band = CGRectZero;
         BOOL measured = GXKToolbarBand(gToolbarRow, gToolbarLogoView, root, &band);
         CGRect hostBand = measured ? [gToolbarRow convertRect:band toView:root] : CGRectZero;
-        BOOL clear = measured && GXKToolbarNativeSpaceClear(root, gToolbarLogoView, hostBand) &&
+        // band 测量本身就是一次遮挡证明，同一拍里再跑一遍全量校验是重复劳动（bTb 的主要成本）。
+        // 只有证明成立才跳过；证明不成立一律落回原路径，判定语义不变。
+        BOOL proven = measured && GXKToolbarBandIsProvenClear(gToolbarRow, band);
+        BOOL clear = measured && (proven || GXKToolbarNativeSpaceClear(root, gToolbarLogoView, hostBand)) &&
                      GXKSyncToolbarGeometry(gToolbarStack, hostBand);
         if (composing || !clear) {
             gToolbarStack.hidden = YES;
@@ -1720,7 +1723,9 @@ static void GXKUpdateToolbar(UIViewController *vc) {
         return;
     }
     CGRect hostBand = [row convertRect:band toView:root];
-    BOOL clear = GXKToolbarNativeSpaceClear(root, logo, hostBand);
+    // 同上：GXKToolbarScan 内部的 Band 测量已经证明了这条 band 无遮挡。
+    BOOL clear = GXKToolbarBandIsProvenClear(row, band) ||
+                 GXKToolbarNativeSpaceClear(root, logo, hostBand);
     BOOL reuse = gToolbarStack && gToolbarRow == row && gToolbarLogoView == logo &&
                  gToolbarHost == root && gToolbarStack.superview == root;
     if (!reuse) GXKDetachToolbar();

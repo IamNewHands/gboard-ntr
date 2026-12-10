@@ -130,6 +130,23 @@ static BOOL GXKToolbarContentBlocks(UIView *view, UIView *root, CGRect band) {
     return !CGRectIsEmpty(CGRectIntersection(rect, band));
 }
 
+// 右边界测量本身就是一次完整的遮挡证明：GXKToolbarNativeRightBoundary 对每个可能
+// 碰到 strip 的视图都算过真实内容矩形，碰到的把右边界推到它左边。候选 band 由 strip 收缩
+// 右边得到，是 strip 的子集，因此候选内不可能有遮挡。
+//
+// 于是 GXKToolbarNativeSpaceClear 在同一拍里是重复劳动：它要再跑一次
+// GXKToolbarPrepareNativeObstacles（每个键盘体一次可见性链）加一整轮
+// GXKToolbarContentBlocks（每个遮挡项一次祖先链 convertRect）。1.7 真机日志里
+// bTb 占 beat 的 65%，两轮遮挡循环就是主要成本。
+//
+// 只在几何上可证时给结论：row 不是测量时的那个、band 不是被证明的那一条、
+// 或守卫没跑过，一律落回完整校验。band 用 row 自己的坐标传入，判定是精确相等。
+static BOOL GXKToolbarBandIsProvenClear(UIView *row, CGRect band) {
+    if (!row || !GXKToolbarFiniteRect(band)) return NO;
+    if (!gToolbarBandProofPrepared || gToolbarBandProofRow != row) return NO;
+    return CGRectContainsRect(gToolbarBandProofBand, band);
+}
+
 static BOOL GXKToolbarPrepareNativeObstacles(UIView *root, UIView *logo) {
     if (!root || !logo || ![logo isDescendantOfView:root]) return NO;
     BOOL rebuild = gToolbarObstacleRoot != root || gToolbarObstacleLogo != logo ||
@@ -196,6 +213,8 @@ static BOOL GXKToolbarPrepareNativeObstacles(UIView *root, UIView *logo) {
 // Same live content owner as the final overlap check. No sibling-frame occupancy inference.
 static BOOL GXKToolbarNativeRightBoundary(UIView *root, UIView *logo, CGRect strip, CGFloat *outRight) {
     if (!GXKToolbarPrepareNativeObstacles(root, logo)) return NO;
+    // 遮挡表就绪且键盘体守卫通过：这一次测量同时就是「本拍无遮挡」的证据。
+    gToolbarBandProofPrepared = YES;
     CGFloat right = CGRectGetMaxX(strip);
     for (UIView *view in gToolbarObstacles) {
         if (!GXKToolbarViewMayReachBand(view, root, strip)) continue; // 便宜前置筛

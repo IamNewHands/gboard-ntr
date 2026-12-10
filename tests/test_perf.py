@@ -390,6 +390,44 @@ class PerfContracts(unittest.TestCase):
         release = function_body(self.source, "static void GXKReleaseHaptics(void) {")
         self.assertIn("[gHapticIdleTimer invalidate]", release)
 
+    def test_band_measurement_replaces_the_second_obstacle_pass(self):
+        """一次 Band 测量同时就是遮挡证明，同一拍不再跑第二遍全量校验。
+
+        1.7 真机日志里 bTb 占 beat 的 65%，而 tbs（全树扫描）只有 0.17ms：
+        成本不在找视图，而在每拍两轮遮挡循环——右边界一次、SpaceClear 再一次。
+        右边界循环对每个可能碰到 strip 的视图都算过真实内容矩形，碰到的把边界推到
+        自己左边，所以「strip 左端到 rightInRoot」这段已经被证明无遮挡；候选 band 是
+        strip 收缩右边得到的子集，包含关系成立时第二轮就是重复劳动。
+        """
+        # 证据必须是本次测量发布的，且每次进入 Band 都先作废。
+        band = function_body(self.layout, "static BOOL GXKToolbarBand(UIView *row, UIView *logo, UIView *root, CGRect *outBand) {")
+        self.assertIn("gToolbarBandProofRow = nil;", band)
+        self.assertIn("gToolbarBandProofPrepared = NO;", band)
+        # 证据必须在右边界测量之后发布，否则它证明不了任何东西。
+        self.assertLess(band.index("GXKToolbarNativeRightBoundary"),
+                        band.index("gToolbarBandProofBand = candidate;"))
+        # 证据必须用 row 自己的坐标：转 root 再转回来会差 ~1e-10pt，
+        # CGRectContainsRect 是精确比较，那点误差足以让优化时灵时不灵。
+        self.assertIn("gToolbarBandProofRow = row;", band)
+        self.assertNotIn("gToolbarBandClearedRoot", band)
+        # 键盘体守卫不能被跳过：Prepare 在右边界测量里跑过，才允许发布证明。
+        boundary = function_body(self.visibility, "static BOOL GXKToolbarNativeRightBoundary(UIView *root, UIView *logo, CGRect strip, CGFloat *outRight) {")
+        self.assertIn("GXKToolbarPrepareNativeObstacles", boundary)
+        self.assertIn("gToolbarBandProofPrepared = YES;", boundary)
+        self.assertLess(boundary.index("GXKToolbarPrepareNativeObstacles"), boundary.index("gToolbarBandProofPrepared = YES"))
+        # 证明函数自身必须逐条验证，任何一条不成立都落回完整校验。
+        proof = function_body(self.visibility, "static BOOL GXKToolbarBandIsProvenClear(UIView *row, CGRect band) {")
+        for guard in ("GXKToolbarFiniteRect(band)", "!gToolbarBandProofPrepared",
+                      "gToolbarBandProofRow != row",
+                      "return CGRectContainsRect(gToolbarBandProofBand, band);"):
+            self.assertIn(guard, proof)
+        # 两处调用点都要先问证明、再落回原路径；原路径必须仍在，作为不可证时的唯一出口。
+        update = function_body(self.source, "static void GXKUpdateToolbar(UIViewController *vc) {")
+        self.assertIn("GXKToolbarBandIsProvenClear(gToolbarRow, band)", update)
+        self.assertIn("GXKToolbarNativeSpaceClear(root, gToolbarLogoView, hostBand)", update)
+        self.assertIn("GXKToolbarBandIsProvenClear(row, band)", update)
+        self.assertIn("GXKToolbarNativeSpaceClear(root, logo, hostBand)", update)
+
     def test_pin_toggle_skips_forced_sync(self):
         """钉子状态只有键盘自己读，不跨进程，不必强制落盘；常用语正文必须保留。"""
         pinned = function_body(self.source, "static void GXKPhrasesSetPinned(BOOL pinned) {")
