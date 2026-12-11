@@ -68,6 +68,21 @@ class DiagSwitchTest(unittest.TestCase):
         self.assertIn("removeFromSuperview", attach)
         self.assertLess(attach.index("GXKPunctDiagEnabled()"), attach.index("UILabel alloc"))
 
+    def test_disabling_the_switch_also_frees_the_ring(self) -> None:
+        """关掉开关不只是「不再写」，还要把已经攒下的缓冲放掉。
+
+        关着时 GXKPunctDiagLog 只是提前 return，gDiagRing 里的字符串仍被强引用，
+        最长可达 GXK_DIAG_BUDGET_CHARS（2M 字符）。键盘扩展预算只有 30–50MB，
+        关掉诊断后白占这份内存没有理由。
+        """
+        attach = function_body(self.diag, "static void GXKPunctDiagAttachHud(")
+        off = attach[:attach.index("gDiagRoot = root;")]
+        self.assertIn("gDiagRing = nil;", off)
+        self.assertIn("gDiagChars = 0;", off)
+        self.assertIn("gDiagFindLast = nil;", off)
+        # 必须排在开关判定之后、建 HUD 之前：关着才清，开着不能把正在看的日志清掉。
+        self.assertLess(off.index("GXKPunctDiagEnabled()"), off.index("gDiagRing = nil;"))
+
     def test_toggle_updates_the_row_without_reloading_the_page(self) -> None:
         """点一下就要看到新状态：不重载任何格子，直接改 descriptor 与屏幕上的文字。
 

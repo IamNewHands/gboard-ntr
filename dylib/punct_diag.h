@@ -267,6 +267,15 @@ static void GXKPunctDiagAttachHud(UIView *root) {
             gDiagLastHud = nil;
         }
         gDiagRoot = nil;
+        // 缓冲也要一起释放。关掉开关只是让 GXKPunctDiagLog 提前返回，已经攒下的
+        // 那些字符串仍被强引用着——最长可达 GXK_DIAG_BUDGET_CHARS（2M 字符）。
+        // 键盘扩展的内存预算只有 30–50MB，关掉诊断后白占 2MB 没有理由。
+        if (gDiagRing) {
+            gDiagRing = nil;
+            gDiagChars = 0;
+            gDiagFindLast = nil;
+            gDiagFindSame = 0;
+        }
         return;
     }
     gDiagRoot = root;
