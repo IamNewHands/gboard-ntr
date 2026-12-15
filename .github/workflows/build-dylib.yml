@@ -5,8 +5,8 @@ name: build-dylib
 # 发下一轮时只改这两个数字：RELEASE_VERSION 是本次要发的，BASE_VERSION 是
 # 用来当底包的那一条（换 dylib 的基底，不是重新 inject）。
 env:
-  RELEASE_VERSION: '1.1'
-  BASE_VERSION: '1.0'
+  RELEASE_VERSION: '1.2'
+  BASE_VERSION: '1.1'
 
 on:
   push:
