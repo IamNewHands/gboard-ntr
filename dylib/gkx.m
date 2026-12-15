@@ -2027,6 +2027,54 @@ static void gkx_viewDidLayoutSubviews(id self, SEL _cmd) {
     });
 }
 
+// Gboard 偏好是每个键盘扩展进程一份内存缓存（GKBPreferences -shouldUseCache，iOS 9.3 起恒为 YES），
+// 而且全二进制里没有任何 NSUserDefaultsDidChangeNotification 监听：A 应用里切了中/英或九键/26 键，
+// 只会改共享域，B 应用的扩展进程仍拿着自己启动时那份旧缓存 → 各 App 布局长期不一致。
+// 这三个键每次直读共享域的 NSUserDefaults，绕过 GKBPreferences 的进程内缓存；其它键照走原实现。
+static id (*gOrigGKBPreferenceForKey)(id, SEL, NSString *);
+static BOOL GXKLangStateKey(NSString *key) {
+    if (![key isKindOfClass:[NSString class]]) return NO;
+    return [key isEqualToString:@"CurrentLanguage"] || [key isEqualToString:@"EnabledLanguages"] ||
+           [key hasSuffix:@"_varaint"]; // Gboard 原生拼写就是 varaint
+}
+
+static id gxk_gkbPreferenceForKey(id self, SEL _cmd, NSString *key) {
+    if (GXKLangStateKey(key)) {
+        id prefs = ((id (*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"sharedInstance"));
+        id defaults = ((id (*)(id, SEL))objc_msgSend)(prefs, NSSelectorFromString(@"userDefaults"));
+        if (defaults) return ((id (*)(id, SEL, id))objc_msgSend)(defaults, NSSelectorFromString(@"valueForKey:"), key);
+    }
+    return gOrigGKBPreferenceForKey(self, _cmd, key);
+}
+
+// 中文拼音默认必须是九键：Gboard 原生在 <语言>_varaint 未写时取 variantsForLanguage 的首项，
+// 简体中文的列表首项是 qwerty_zh_hans（26 键）。只把这一项改成 nine_key_zh_hans。
+static id (*gOrigEnabledKeyboardVariant)(id, SEL, id);
+static id gxk_enabledKeyboardVariantForLanguage(id self, SEL _cmd, id language) {
+    id variant = gOrigEnabledKeyboardVariant(self, _cmd, language);
+    if ([variant isKindOfClass:[NSString class]] && [(NSString *)variant isEqualToString:@"qwerty_zh_hans"]) {
+        return @"nine_key_zh_hans";
+    }
+    return variant;
+}
+
+static void GXKInstallGboardLanguageStateHooks(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class prefs = NSClassFromString(@"GKBPreferences");
+    Class langMgr = NSClassFromString(@"GKBLanguageManager");
+    if (!prefs || !langMgr) return; // gboard_framework 还没加载，下次再试
+    Method mPref = class_getClassMethod(prefs, NSSelectorFromString(@"preferenceForKey:"));
+    Method mVariant = class_getInstanceMethod(langMgr, NSSelectorFromString(@"enabledKeyboardVariantForLanguage:"));
+    if (!mPref || !mVariant) return;
+    gOrigGKBPreferenceForKey = (id (*)(id, SEL, NSString *))method_getImplementation(mPref);
+    method_setImplementation(mPref, (IMP)gxk_gkbPreferenceForKey);
+    gOrigEnabledKeyboardVariant = (id (*)(id, SEL, id))method_getImplementation(mVariant);
+    method_setImplementation(mVariant, (IMP)gxk_enabledKeyboardVariantForLanguage);
+    installed = YES;
+    GXK_LOG(@"[*] 语言状态直读共享域（绕过 GKBPreferences 进程缓存），简体拼音默认九键");
+}
+
 static void gkx_viewWillAppear(id self, SEL _cmd, BOOL animated) {
     if (gOrigViewWillAppear) gOrigViewWillAppear(self, _cmd, animated);
     if ((UIViewController *)self != gCurrentVC) {
@@ -2045,6 +2093,7 @@ static void gkx_viewWillAppear(id self, SEL _cmd, BOOL animated) {
     GXKSymbolInstallHooks(); // 符号页双击/停留：构造函数时类若未加载，这里补挂。
     GXKInstallIconWriteGuard(); // 笑脸键写入守卫：同上，类晚加载时补挂。
     GXKInstallToolbarStructureHooks(); // 遮挡表代次：只有真的增删视图才前进。
+    GXKInstallGboardLanguageStateHooks(); // 语言状态直读共享域：各 App 扩展进程的布局不再各拿旧缓存。
 
     // 部署外部万象词库
     GXKEnsureUserDictionaryDeployed();
@@ -3968,6 +4017,7 @@ __attribute__((constructor))
 static void gkx_init(void) {
     // 必须排在所有 App Group 读取之前：词库部署、常用语、标点配置、诊断开关都走 GXKGroup。
     GXKInstallAppGroupRedirect();
+    GXKInstallGboardLanguageStateHooks();
     GXK_LOG(@"libgkx 初始化注入 (极简万象词库 + 九键重输换行版)...");
 
     Class vcClass = NSClassFromString(@"GKBUIInputViewController") ?: NSClassFromString(@"GKBInputViewControllerBase");
