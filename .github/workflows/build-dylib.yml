@@ -5,8 +5,8 @@ name: build-dylib
 # 发下一轮时只改这两个数字：RELEASE_VERSION 是本次要发的，BASE_VERSION 是
 # 用来当底包的那一条（换 dylib 的基底，不是重新 inject）。
 env:
-  RELEASE_VERSION: '1.2'
-  BASE_VERSION: '1.1'
+  RELEASE_VERSION: '1.3'
+  BASE_VERSION: '1.2'
 
 on:
   push:
@@ -84,11 +84,13 @@ jobs:
           file out/libgkx.dylib
           xcrun --sdk iphoneos otool -L out/libgkx.dylib
 
-      - name: Sign with ldid
+      # 签名只是给 dylib 一个 ad-hoc 签名（iOS 不加载完全未签名的 dylib）。
+      # 用 runner 自带的 codesign 一秒做完，不联网、不装任何东西（与 ldid -S 等价的 ad-hoc 签名）。
+      - name: Sign with codesign (ad-hoc)
         run: |
           set -euo pipefail
-          brew install ldid >/dev/null 2>&1 || true
-          ldid -S out/libgkx.dylib
+          codesign --force --sign - out/libgkx.dylib
+          codesign --display --verbose=2 out/libgkx.dylib 2>&1 | head -6
           echo "signed"
 
       - uses: actions/upload-artifact@v4

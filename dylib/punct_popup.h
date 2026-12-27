@@ -22,6 +22,8 @@
 #define GXK_PUNCT_CELL_MAX     44.0   // 单格最大宽度，超出则整排按可用宽度均分
 #define GXK_PUNCT_PANEL_HEIGHT 42.0
 #define GXK_PUNCT_ASSOC_KEY    "gxk.punct.gesture"
+#define GXK_PUNCT_TAP_ASSOC_KEY "gxk.punct.tap"   // 数字页单击识别器（与长按分开存）
+#define GXK_PUNCT_DIGIT_TAP_TEXT @"."             // 数字页单击上屏：小数点
 #define GXK_PUNCT_SYMBOLS_KEY  @"GXKPunctSymbols" // App Group：拼音页符号表
 #define GXK_PUNCT_COUNT_KEY    @"GXKPunctCount"   // App Group：拼音页显示前几个
 #define GXK_PUNCT_DIGIT_SYMBOLS_KEY @"GXKPunctDigitSymbols" // App Group：数字页符号表
@@ -49,6 +51,9 @@ static NSInteger gPunctIndex;
 static GXKPunctPage gPunctPage;                 // 当前这排格子对应哪一页
 static NSString *gPunctPreText;
 static UILongPressGestureRecognizer *gPunctGesture;
+static UITapGestureRecognizer *gPunctTapGesture;  // 数字页单击：把原生的「,」换成小数点
+static NSString *gPunctTapPreText;                // 单击开始时的宿主文本，用来核掉原生先提交的那个字符
+static BOOL gPunctLongPressFired;                 // 本次触摸已被长按接管：单击必须让路，不再靠两条识别器互相依赖
 static NSArray<NSString *> *gPunctSymbolsInUse; // 当前这排格子对应的符号表（指针比较即可判断变没变）
 static UIColor *gPunctSkinColor;                // 键盘底色，换肤后重算
 static UIColor *gPunctNativeTextColor;          // 键盘原生文字色
@@ -478,6 +483,12 @@ static void GXKPunctCommit(NSInteger index, NSString *preText) {
 - (void)onPunctLongPress:(UILongPressGestureRecognizer *)gr;
 @end
 
+// 数字页单击用独立 delegate：长按那条 shouldReceiveTouch 的「拒绝必须留痕」是回归契约，
+// 多挂一个识别器不能改变它的判断区间（合在一起会让 test_diag 取不到 touch reject）。
+@interface GXKPunctTapTarget : NSObject <UIGestureRecognizerDelegate>
+- (void)onPunctTap:(UITapGestureRecognizer *)gr;
+@end
+
 @implementation GXKPunctGestureTarget
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr shouldReceiveTouch:(UITouch *)touch {
     UIView *key = gPunctKey;
@@ -512,6 +523,8 @@ static void GXKPunctCommit(NSInteger index, NSString *preText) {
     GXKPunctDiagLog(@"lp state=%ld root=%d page=%ld", (long)gr.state, root != nil, (long)gPunctPage);
     if (!root || !GXKPunctGestureIsAttached(gPunctKey, root) ||
         GXKPunctPageForKey(gPunctKey) != gPunctPage) { GXKPunctHidePanel(); return; }
+    // 这一格已被长按接管：记一次印记，单击那边据此让路（不再用两条识别器互相依赖）。
+    gPunctLongPressFired = YES;
     if (gr.state == UIGestureRecognizerStateBegan) {
         gPunctPage = GXKPunctPageForKey(gPunctKey); // 先认页，再按这一页的表建格子
         GXKPunctBuildPanelIfNeeded();
@@ -546,16 +559,159 @@ static void GXKPunctCommit(NSInteger index, NSString *preText) {
 }
 @end
 
+@implementation GXKPunctTapTarget
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr shouldReceiveTouch:(UITouch *)touch {
+    // 只认数字页这一格；按下瞬间把宿主文本记下来，供 onPunctTap: 核对原生是否抢先提交。
+    // 每条拒绝路径都要留痕：真机上「单击出的是原生逗号」到底是没收到触摸、被拒，
+    // 还是收到了又走了退让分支，光看代码分不出来——这一条路径此前一行日志都没有。
+    if (gr != gPunctTapGesture) return NO;
+    BOOL diag = GXKPunctDiagEnabled();
+    UIView *key = gPunctKey;
+    UIView *root = gPunctRoot;
+    UIView *host = (key && root) ? GXKPunctGestureHostForKey(key, root) : nil;
+    if (!key || !root || gr.view != host) {
+        if (diag) GXKPunctDiagLog(@"tap reject host gr=%@ host=%@ key=%d root=%d",
+                                  gr.view ? NSStringFromClass(gr.view.class) : @"nil",
+                                  host ? NSStringFromClass(host.class) : @"nil",
+                                  (int)(key != nil), (int)(root != nil));
+        return NO;
+    }
+    if (!GXKPunctGestureIsAttached(key, root)) {
+        if (diag) GXKPunctDiagLog(@"tap reject not-attached");
+        return NO;
+    }
+    CGPoint point = [touch locationInView:key];
+    if (!CGRectContainsPoint(key.bounds, point)) {
+        if (diag) GXKPunctDiagLog(@"tap reject outside p=(%.0f,%.0f) bounds=(%.0f,%.0f)",
+                                  point.x, point.y, key.bounds.size.width, key.bounds.size.height);
+        return NO;
+    }
+    GXKPunctPage page = GXKPunctPageForKey(key);
+    if (page != GXKPunctPageDigit) {
+        if (diag) GXKPunctDiagLog(@"tap reject page=%ld", (long)page);
+        return NO;
+    }
+    UIViewController *vc = gCurrentVC;
+    if (!vc || ![vc isKindOfClass:[UIInputViewController class]]) {
+        if (diag) GXKPunctDiagLog(@"tap reject no-proxy");
+        return NO;
+    }
+    // 空输入框里 documentContextBeforeInput 返回 nil——这不是「判断不了」，就是「前面没有字」。
+    // 1.6 真机日志：空框里第一次点 123 页标点键，被拒的那一次走的就是这条分支，
+    // 这次触摸被拒就等于放原生上屏了「,」；从第二下起 pre 有值，单击才上屏小数点。
+    NSString *pre = ((UIInputViewController *)vc).textDocumentProxy.documentContextBeforeInput;
+    if (![pre isKindOfClass:[NSString class]]) pre = @"";
+    gPunctTapPreText = pre;
+    gPunctLongPressFired = NO; // 新的一次触摸：上一次长按的印记不能带到这一击上。
+    if (diag) GXKPunctDiagLog(@"tap accept p=(%.0f,%.0f) pre=%ld", point.x, point.y, (long)pre.length);
+    return YES;
+}
+
+// 数字页单击：这一格原生提交的是「,」，这里把它换成小数点。
+// 单击识别成功就取消原生触摸链，正常情况下原生不会再提交；
+// 万一它抢先交了一次，下面按「按下时的文本」长度核对并撤掉那个字符。
+- (void)onPunctTap:(UITapGestureRecognizer *)gr {
+    if (gr != gPunctTapGesture) return;
+    BOOL diag = GXKPunctDiagEnabled();
+    if (diag) GXKPunctDiagLog(@"tap fire state=%ld lp=%d pre=%ld", (long)gr.state,
+                              (int)gPunctLongPressFired,
+                              (long)(gPunctTapPreText ? (NSInteger)gPunctTapPreText.length : -1));
+    // 长按弹层已经接管这一格：单击必须让路，否则滑选结束后还会再上屏一个字符。
+    // 这条让路原先靠 requireGestureRecognizerToFail:，那会把两条识别器的生命周期绑在一起。
+    if (gPunctLongPressFired) { gPunctLongPressFired = NO; return; }
+    NSString *pre = gPunctTapPreText;
+    gPunctTapPreText = nil;
+    UIView *key = gPunctKey;
+    if (!key || ![pre isKindOfClass:[NSString class]]) {
+        if (diag) GXKPunctDiagLog(@"tap skip no-pre");
+        return;
+    }
+    if (GXKPunctPageForKey(key) != GXKPunctPageDigit) { // 拼音页单击保持原生「，」
+        if (diag) GXKPunctDiagLog(@"tap skip page=%ld", (long)GXKPunctPageForKey(key));
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *vc = gCurrentVC;
+        if (!vc || ![vc isKindOfClass:[UIInputViewController class]]) return;
+        id<UITextDocumentProxy> proxy = ((UIInputViewController *)vc).textDocumentProxy;
+        if (!proxy) return;
+        NSString *now = proxy.documentContextBeforeInput;
+        if (![now isKindOfClass:[NSString class]]) now = @"";
+        BOOL nativeOnly = now.length == pre.length + 1 && [now hasPrefix:pre];
+        if (!nativeOnly && now.length != pre.length) {
+            GXKPunctDiagLog(@"tap bail pre=%ld now=%ld", (long)pre.length, (long)now.length);
+            return; // 文本被别的东西改过：不猜，保持原样
+        }
+        if (nativeOnly) [proxy deleteBackward];
+        [proxy insertText:GXK_PUNCT_DIGIT_TAP_TEXT];
+        GXKImpact(UIImpactFeedbackStyleLight);
+        GXKPunctDiagLog(@"tap digit pre=%ld now=%ld native=%d", (long)pre.length, (long)now.length,
+                        (int)nativeOnly);
+    });
+}
+@end
+
 static GXKPunctGestureTarget *gPunctTarget;
+static GXKPunctTapTarget *gPunctTapTargetObj;
+
+// 拆掉数字页的单击识别器。1.5 起两条识别器互不依赖：1.4 用 requireGestureRecognizerToFail:
+// 把单击和长按绑成一条生命周期链，而拆卸时又是先放掉长按（见 GXKPunctDetach）——真机刚装上
+// 1.4 就报「点中英键键盘闪退」，今天唯一的手势层改动就是这条链。所以这里既不建依赖，
+// 也统一先拆单击再拆长按，不留「还活着的识别器等已经释放的那条」。
+static void GXKPunctDetachTap(void) {
+    if (gPunctTapGesture) {
+        GXKPunctDiagLog(@"tap detach view=%@",
+                        gPunctTapGesture.view ? NSStringFromClass(gPunctTapGesture.view.class) : @"nil");
+        [gPunctTapGesture.view removeGestureRecognizer:gPunctTapGesture];
+        gPunctTapGesture = nil;
+    }
+    if (gPunctKey) objc_setAssociatedObject(gPunctKey, GXK_PUNCT_TAP_ASSOC_KEY, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gPunctLongPressFired = NO;
+}
+
+// 数字页单击识别器单独挂：原生复用可能把它摘掉，布局快路径里能就地补回。
+// 单击识别成功就取消原生那条触摸链（cancelsTouchesInView = YES），原生不再提交「,」，
+// 只由 onPunctTap: 写一个小数点；万一原生抢先提交了一次，那边还会按文本长度核掉。
+// 与长按之间只留「先到者接管」的印记（gPunctLongPressFired），不建跨识别器依赖。
+static void GXKPunctAttachTap(UIView *key, UIView *host) {
+    if (!key || !host || !gPunctGesture) return;
+    GXKPunctDetachTap();
+    if (!gPunctTapTargetObj) gPunctTapTargetObj = [[GXKPunctTapTarget alloc] init];
+    UITapGestureRecognizer *tap =
+        [[UITapGestureRecognizer alloc] initWithTarget:gPunctTapTargetObj action:@selector(onPunctTap:)];
+    tap.cancelsTouchesInView = YES;
+    tap.delaysTouchesBegan = NO;
+    tap.delaysTouchesEnded = NO;
+    tap.delegate = gPunctTapTargetObj;
+    objc_setAssociatedObject(key, GXK_PUNCT_TAP_ASSOC_KEY, tap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gPunctTapGesture = tap;
+    [host addGestureRecognizer:tap];
+    GXKPunctDiagLog(@"tap attach host=%@ ges=%lu", NSStringFromClass(host.class),
+                    (unsigned long)host.gestureRecognizers.count);
+}
+
+// 布局拍/重挂后的校正：数字页该有且只有一条单击识别器；拼音页（中英键所在那一页）
+// 一条都不要，那里保持 1.3 的手势集合，只有长按。
+static void GXKPunctSyncTap(UIView *key, UIView *root) {
+    UIView *host = GXKPunctGestureHostForKey(key, root);
+    if (!key || !host || !gPunctGesture || GXKPunctPageForKey(key) != GXKPunctPageDigit) {
+        GXKPunctDetachTap();
+        return;
+    }
+    if (gPunctTapGesture && gPunctTapGesture.view == host) return;
+    GXKPunctAttachTap(key, host);
+}
 
 static void GXKPunctDetach(void) {
     if (gPunctKey) { gDiagDetach++; } // [DIAG-punct]
     GXKPunctHidePanel();
+    GXKPunctDetachTap(); // 先拆单击，再拆长按：两条识别器之间没有依赖，谁也不等谁。
     if (gPunctGesture) {
         [gPunctGesture.view removeGestureRecognizer:gPunctGesture];
         gPunctGesture = nil;
     }
     if (gPunctKey) objc_setAssociatedObject(gPunctKey, GXK_PUNCT_ASSOC_KEY, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gPunctTapPreText = nil;
     if (gPunctPanel.superview) [gPunctPanel removeFromSuperview];
     gPunctKey = nil;
     gPunctRoot = nil;
@@ -581,6 +737,7 @@ static void GXKPunctAttach(UIView *key, UIView *root) {
     gPunctRoot = root;
     gPunctPage = GXKPunctPageForKey(key);
     [host addGestureRecognizer:gr];
+    GXKPunctSyncTap(key, root); // 数字页单击：上屏小数点；拼音页不挂
     // [DIAG-punct] 同时记录视觉键与真实触摸宿主，不能只靠内部 key 的 uie=1 判断。
     gDiagAttach++;
     if (GXKPunctDiagEnabled()) {
@@ -619,6 +776,9 @@ static void GXKPunctPopupUpdate(UIViewController *vc) {
         }
     }
     if (GXKPunctGestureIsAttached(key, root)) {
+        // 原生复用可能只摘掉单击识别器：补挂一次，否则单击会悄悄退回原来的「,」。
+        // 反过来，非数字页必须一条都不留。
+        GXKPunctSyncTap(key, root);
         if (gPunctPanel && gPunctPanel.superview != root) [root addSubview:gPunctPanel];
         // 原生复用键体时按当前加载的分页重算符号表，不按共用模型猜页。
         GXKPunctPage page = GXKPunctPageForKey(key);

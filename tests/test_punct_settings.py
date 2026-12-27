@@ -157,6 +157,53 @@ class PunctSettingsTest(unittest.TestCase):
                                "static NSArray<NSString *> *GXKPunctDefaultForPage(GXKPunctPage page)")
         self.assertIn("GXKPunctPageDigit ? GXKPunctDigitDefaultSymbols()", picker)
 
+    def test_digit_page_single_tap_inserts_the_decimal_point(self) -> None:
+        # 数字页那一格的单击必须上屏「.」而不是原生「,」；长按弹层是另一条路，两边互不影响。
+        self.assertIn('#define GXK_PUNCT_DIGIT_TAP_TEXT @"."', self.popup)
+        tap = function_body(self.popup, "- (void)onPunctTap:")
+        # 拼音页单击保持原生「，」：这一条要先返回，不能走到上屏。
+        self.assertLess(tap.index("GXKPunctPageForKey(key) != GXKPunctPageDigit"),
+                        tap.index("insertText:GXK_PUNCT_DIGIT_TAP_TEXT"))
+        self.assertIn("gPunctTapPreText", tap)
+        self.assertIn("deleteBackward", tap)  # 原生抢先提交的那一个字符要先撤掉
+        self.assertIn("GXK_PUNCT_DIGIT_TAP_TEXT", tap)
+        install = function_body(self.popup, "static void GXKPunctAttachTap(UIView *key, UIView *host)")
+        # 识别成功就取消原生触摸链，否则会变成「,」+「.」两个字符。
+        self.assertIn("tap.cancelsTouchesInView = YES", install)
+        self.assertIn("[host addGestureRecognizer:tap]", install)
+        self.assertNotIn("[key addGestureRecognizer:tap]", install)
+        self.assertIn("objc_setAssociatedObject(key, GXK_PUNCT_TAP_ASSOC_KEY", install)
+        # 1.4 的闪退：单击与长按被 requireGestureRecognizerToFail: 绑成一条生命周期链。
+        # 1.5 起两条识别器互不依赖，长按让路改由它自己记的印记承担。这条是硬约束，不再回来。
+        self.assertNotIn("requireGestureRecognizerToFail:gPunctGesture", self.popup)
+        self.assertNotIn("requireGestureRecognizerToFail:gPunct", self.popup)
+        long_press = function_body(self.popup, "- (void)onPunctLongPress:")
+        self.assertIn("gPunctLongPressFired = YES", long_press)
+        self.assertLess(tap.index("if (gPunctLongPressFired)"),
+                        tap.index("insertText:GXK_PUNCT_DIGIT_TAP_TEXT"))
+        # 印记只在数字页这一格的按下瞬间复位，不能把上一次长按的印记带到下一击。
+        impl = self.popup.index("@implementation GXKPunctTapTarget")
+        tap_target = self.popup[impl:self.popup.index("- (void)onPunctTap:(UITapGestureRecognizer *)gr {",
+                                                      impl)]
+        self.assertIn("gPunctLongPressFired = NO", tap_target)
+        detach_tap = function_body(self.popup, "static void GXKPunctDetachTap(void)")
+        self.assertIn("removeGestureRecognizer:gPunctTapGesture", detach_tap)
+        self.assertIn("gPunctTapGesture = nil", detach_tap)
+        self.assertIn("objc_setAssociatedObject(gPunctKey, GXK_PUNCT_TAP_ASSOC_KEY, nil", detach_tap)
+        detach = function_body(self.popup, "static void GXKPunctDetach(")
+        # 先拆单击再拆长按：顺序本身也不能留「活着的识别器等已释放的那条」。
+        self.assertLess(detach.index("GXKPunctDetachTap()"),
+                        detach.index("removeGestureRecognizer:gPunctGesture"))
+        # 只有数字页挂单击识别器；拼音页（中英键那一页）保持 1.3 的手势集合，只有长按。
+        sync = function_body(self.popup, "static void GXKPunctSyncTap(UIView *key, UIView *root)")
+        self.assertIn("GXKPunctDetachTap()", sync)
+        self.assertIn("GXKPunctAttachTap(key, host)", sync)
+        self.assertLess(sync.index("GXKPunctPageForKey(key) != GXKPunctPageDigit"),
+                        sync.index("GXKPunctAttachTap(key, host)"))
+        # 布局快路径要把被原生摘掉的单击识别器补回来，否则会悄悄退回原来的「,」。
+        update = function_body(self.popup, "static void GXKPunctPopupUpdate(UIViewController *vc) {")
+        self.assertIn("GXKPunctSyncTap(key, root)", update)
+
     def test_the_two_pages_never_share_settings_keys(self) -> None:
         # 改数字页不能动到拼音页，反之亦然：两页的键名必须完全不相交。
         symbols_key = function_body(self.popup,
@@ -250,6 +297,40 @@ class PunctSettingsTest(unittest.TestCase):
         self.assertIn("GXKPunctResetSettings(self.page)", editor)
         self.assertIn("canEditRowAtIndexPath", editor)
         self.assertIn("GXK_PUNCT_MAX_SYMBOLS", editor)
+
+
+    def test_digit_tap_path_is_instrumented(self) -> None:
+        # 1.6 诊断版：这条路径以前一行日志都没有，真机上「单击只出原生逗号」分不出
+        # 是没收到触摸、被拒，还是收到了又走了退让分支。每条出口都要有各自的印记。
+        impl = self.popup[self.popup.index("@implementation GXKPunctTapTarget"):]
+        for reason in ('@"tap reject host', '@"tap reject not-attached"',
+                       '@"tap reject outside', '@"tap reject page=', '@"tap accept'):
+            self.assertIn(reason, impl)
+        tap = function_body(self.popup, "- (void)onPunctTap:")
+        self.assertIn('@"tap fire', tap)
+        self.assertIn('@"tap skip page=', tap)
+        self.assertIn('@"tap bail', tap)
+        self.assertIn('@"tap digit', tap)
+        install = function_body(self.popup, "static void GXKPunctAttachTap(UIView *key, UIView *host)")
+        self.assertIn('@"tap attach', install)
+        detach = function_body(self.popup, "static void GXKPunctDetachTap(void)")
+        self.assertIn('@"tap detach', detach)
+
+
+    def test_empty_document_context_does_not_reject_the_tap(self) -> None:
+        """空输入框里 documentContextBeforeInput 返回 nil，这不是「判断不了」。
+
+        1.6 真机日志（tap reject no-text）：空框里第一次点 123 页标点键被这条判据拒掉，
+        原生的「,」照旧上屏；第二下起 pre 才有值、单击才上屏小数点——
+        这正是用户报的「第一下出逗号，再点才出小数点」。nil 只能当空串，不能当拒绝。
+        """
+        impl = self.popup[self.popup.index("@implementation GXKPunctTapTarget"):]
+        tap_target = impl[:impl.index("- (void)onPunctTap:")]
+        self.assertIn('pre = @""', tap_target)
+        self.assertNotIn('tap reject no-text', self.popup)
+        # 长按那条路一直是这么归一化的，别只修一半。
+        long_press = function_body(self.popup, "- (void)onPunctLongPress:")
+        self.assertIn(': @""', long_press)
 
 
 if __name__ == "__main__":

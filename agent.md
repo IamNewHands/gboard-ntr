@@ -29,7 +29,7 @@ gboard-ntr/
 ├── dylib/
 │   └── gkx.m                          # 核心动态库源码：词库部署 + 九键重输/换行 + G 图标 band 工具栏 + 分页裁剪 + 搜索历史单条删除 + 常用语分页/设置主菜单维护
 ├── .github/workflows/
-│   └── build-dylib.yml                # CI 云端编译流：macOS-15 runner，原生 clang 编译 arm64，ldid 伪签名
+│   └── build-dylib.yml                # CI 云端编译流：macOS-15 runner，原生 clang 编译 arm64，codesign ad-hoc 签名
 ├── tools/
 │   ├── inject.py                      # 本地注入核心：纯 Python Mach-O 零移动无损注入，原地改写 App Group，保留 Unix 755/644 权限
 │   ├── dict_converter.py              # 词库转换器：万象词库解析、声调清洗、6万词容量上限与零 comment 紧凑 Protobuf 序列化
